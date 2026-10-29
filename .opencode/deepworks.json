@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "workspace": {
+    "name": "非线性ai学习工具",
+    "createdAt": 1793270909434,
+    "preset": "starter"
+  },
+  "authorizedRoots": [
+    "/Users/yuanheyiiii/Desktop/ai4x/非线性ai学习工具"
+  ],
+  "reload": null
+}

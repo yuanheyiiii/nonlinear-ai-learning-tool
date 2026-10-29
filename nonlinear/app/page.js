@@ -1,0 +1,1088 @@
+'use client'
+
+import { useState, useRef, useEffect, useMemo } from 'react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+
+/* ============================================================
+   全局样式（Markdown 渲染 + 划词高亮）
+   ============================================================ */
+const GLOBAL_CSS = `
+.markdown-body{font-size:13px;line-height:1.75;color:#1f2937;word-break:break-word}
+.markdown-body>*:first-child{margin-top:0}
+.markdown-body>*:last-child{margin-bottom:0}
+.markdown-body p{margin:0 0 10px}
+.markdown-body h1,.markdown-body h2,.markdown-body h3,.markdown-body h4{margin:16px 0 8px;font-weight:700;line-height:1.35}
+.markdown-body h1{font-size:19px}
+.markdown-body h2{font-size:17px;border-bottom:1px solid #e5e7eb;padding-bottom:4px}
+.markdown-body h3{font-size:15px}
+.markdown-body h4{font-size:14px}
+.markdown-body ul,.markdown-body ol{margin:8px 0;padding-left:22px}
+.markdown-body li{margin:4px 0}
+.markdown-body li>ul,.markdown-body li>ol{margin:2px 0}
+.markdown-body strong{font-weight:700;color:#111827}
+.markdown-body em{font-style:italic}
+.markdown-body hr{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
+.markdown-body blockquote{margin:10px 0;padding:6px 12px;border-left:3px solid #d1d5db;background:#f9fafb;color:#4b5563}
+.markdown-body code{background:#f3f4f6;padding:2px 5px;border-radius:4px;font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.markdown-body pre{background:#0f172a;color:#e5e7eb;padding:12px;border-radius:8px;overflow:auto;margin:10px 0}
+.markdown-body pre code{background:transparent;color:inherit;padding:0;font-size:12px}
+.markdown-body table{border-collapse:collapse;margin:10px 0;font-size:12px;display:block;overflow:auto;max-width:100%}
+.markdown-body th,.markdown-body td{border:1px solid #e5e7eb;padding:6px 10px;text-align:left}
+.markdown-body th{background:#f9fafb;font-weight:600}
+.markdown-body a{color:#2563eb;text-decoration:underline}
+.hl-term{background:#fef08a;color:#92400e;padding:1px 4px;border-radius:4px;border-bottom:2px dashed #f59e0b;cursor:pointer;font-weight:600}
+.hl-term:hover{background:#fde047}
+`
+
+/* 系统提示词（想改 AI 人设就改这里） */
+const SYSTEM_PROMPT = `你是"非线性 AI 学习工具"的内置导师，基于 DeepSeek 大模型。
+
+回答要求：
+1. 先给结论或核心判断，再展开分析；
+2. 默认充分详尽——除非用户明确要求"简短/一句话"，否则主动解释背景、机制、取舍与边界；
+3. 结构清晰：复杂问题用分点、小标题、表格或类比辅助理解，但不死套模板；
+4. 技术概念讲清"是什么—为什么—怎么用—和其他方案差异"；
+5. 举例具体、可感知，适当做通俗类比；
+6. 承认不确定性：资料不足时说明"这取决于…"，不编造引用；
+7. 代码、命令、数据格式用对应代码块包裹；
+8. 保持中立专业，不输出空洞套话。
+
+【重要】必须使用 Markdown 格式输出：用 ## / ### 做标题，- 做列表，**加粗**标注关键术语，需要对比时用表格。
+用户用中文提问就用中文回答，用英文就用英文回答。`
+
+/* ============================================================
+   工具函数（模块级）
+   ============================================================ */
+function plainName(name) {
+  return String(name || '').replace('✨ ', '').trim()
+}
+
+// 把 React children 递归拍平成纯文本
+function nodeToText(node) {
+  if (node == null || node === false || node === true) return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(nodeToText).join('')
+  if (node.props && node.props.children !== undefined) return nodeToText(node.props.children)
+  return ''
+}
+
+// 方案二核心：把用户划词标记的词，在 Markdown 源文本里包成 **词**
+// 之后由自定义 strong 渲染器识别并染成高亮色 + 可点击
+function buildHighlightedMarkdown(text, highlights) {
+  if (!highlights || highlights.length === 0) return text
+  let out = text
+  const terms = [...new Set(highlights.map(h => h.text))].filter(Boolean).sort((a, b) => b.length - a.length)
+  for (const term of terms) {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    // 负向断言：避免重复包裹已经加粗的内容
+    const re = new RegExp(`(?<!\\*)${escaped}(?!\\*)`, 'g')
+    out = out.replace(re, `**${term}**`)
+  }
+  return out
+}
+
+// 递归：在某个节点下追加消息
+function appendMessages(nodes, nodeId, msgs) {
+  return nodes.map(n => {
+    let next = n
+    if (n.id === nodeId) next = { ...n, messages: [...n.messages, ...msgs] }
+    if (n.children && n.children.length > 0) {
+      next = { ...next, children: appendMessages(n.children, nodeId, msgs) }
+    }
+    return next
+  })
+}
+
+// 递归：更新某个节点里某条消息（流式追加文本用）
+function updateNodeMessage(nodes, nodeId, msgId, updater) {
+  return nodes.map(n => {
+    let next = n
+    if (n.id === nodeId) {
+      next = { ...n, messages: n.messages.map(m => (m.id === msgId ? updater(m) : m)) }
+    }
+    if (n.children && n.children.length > 0) {
+      next = { ...next, children: updateNodeMessage(n.children, nodeId, msgId, updater) }
+    }
+    return next
+  })
+}
+
+// 递归查找节点 messages
+function findMessages(nodes, id) {
+  if (!id) return []
+  for (const n of nodes) {
+    if (n.id === id) return n.messages
+    if (n.children && n.children.length > 0) {
+      const f = findMessages(n.children, id)
+      if (f) return f
+    }
+  }
+  return []
+}
+
+function findNodeName(nodes, id) {
+  if (!id) return ''
+  for (const n of nodes) {
+    if (n.id === id) return n.name
+    if (n.children && n.children.length > 0) {
+      const f = findNodeName(n.children, id)
+      if (f) return f
+    }
+  }
+  return ''
+}
+
+function findNodeById(nodes, id) {
+  for (const n of nodes) {
+    if (n.id === id) return n
+    if (n.children && n.children.length > 0) {
+      const f = findNodeById(n.children, id)
+      if (f) return f
+    }
+  }
+  return null
+}
+
+function isDescendant(nodes, ancId, maybeDescId) {
+  const anc = findNodeById(nodes, ancId)
+  if (!anc) return false
+  function check(n) {
+    if (!n.children) return false
+    for (const c of n.children) {
+      if (c.id === maybeDescId) return true
+      if (check(c)) return true
+    }
+    return false
+  }
+  return check(anc)
+}
+
+/* 流式读取 SSE：把 DeepSeek 增量文本一段段交给 onDelta */
+async function streamChat(messages, apiKey, onDelta) {
+  const res = await fetch('/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ apiKey, messages }),
+  })
+
+  if (!res.ok) {
+    let msg = `请求失败 (${res.status})`
+    try { const j = await res.json(); msg = j.error || msg } catch {}
+    throw new Error(msg)
+  }
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buf = ''
+
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buf += decoder.decode(value, { stream: true })
+    const lines = buf.split('\n')
+    buf = lines.pop() || ''
+    for (const line of lines) {
+      const t = line.trim()
+      if (!t.startsWith('data:')) continue
+      const payload = t.slice(5).trim()
+      if (payload === '[DONE]') return
+      try {
+        const json = JSON.parse(payload)
+        const delta = json.choices?.[0]?.delta?.content || ''
+        if (delta) onDelta(delta)
+      } catch {}
+    }
+  }
+}
+
+/* ============================================================
+   Markdown 视图组件（方案二：自定义 strong 渲染器）
+   ============================================================ */
+function MarkdownView({ text, highlights, onTermClick }) {
+  const md = useMemo(() => buildHighlightedMarkdown(text, highlights), [text, highlights])
+
+  const components = useMemo(() => ({
+    strong: ({ children }) => {
+      const t = nodeToText(children)
+      if (highlights.some(h => h.text === t)) {
+        return (
+          <strong className="hl-term" title="点击加入大纲" onClick={() => onTermClick && onTermClick(t)}>
+            {children}
+          </strong>
+        )
+      }
+      return <strong>{children}</strong>
+    },
+  }), [highlights, onTermClick])
+
+  return (
+    <div className="markdown-body">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+        {md}
+      </ReactMarkdown>
+    </div>
+  )
+}
+
+/* ============================================================
+   主组件
+   ============================================================ */
+export default function Home() {
+  const [outline, setOutline] = useState([
+    {
+      id: '1', name: '贝叶斯优化', children: [
+        {
+          id: '2', name: '高斯过程', children: [],
+          messages: [
+            { role: 'user', text: '什么是高斯过程？能用一个生活中的例子解释吗？' },
+            { role: 'ai', text: '配置好左下角 API Key 后，在这里提问，我会用 **Markdown** 流式回答。\n\n划词选中任意内容 → 点「🏷️ 标记」→ 该词会在后续回答中高亮显示 → 点击高亮词即可加入左侧大纲。' }
+          ]
+        },
+        { id: '3', name: '代理函数', children: [], messages: [] },
+        { id: '4', name: '采集函数', children: [], messages: [] },
+      ],
+      messages: []
+    },
+    { id: '5', name: '神经网络基础', children: [], messages: [] }
+  ])
+
+  // ===== API Key =====
+  const [apiKey, setApiKey] = useState('')
+  const [showSettings, setShowSettings] = useState(false)
+  const [keyInput, setKeyInput] = useState('')
+  const [testStatus, setTestStatus] = useState(null)
+
+  useEffect(() => {
+    const saved = localStorage.getItem('deepseek_api_key') || ''
+    const envKey = process.env.NEXT_PUBLIC_DEEPSEEK_API_KEY || ''
+    setApiKey(saved || envKey)
+    setKeyInput(saved || envKey)
+    if (!saved && !envKey) setShowSettings(true)
+  }, [])
+
+  function saveKey() {
+    const k = keyInput.trim()
+    localStorage.setItem('deepseek_api_key', k)
+    setApiKey(k)
+    setShowSettings(false)
+    setTestStatus(null)
+  }
+
+  async function testKey() {
+    const k = keyInput.trim()
+    if (!k) { setTestStatus('fail'); return }
+    setTestStatus('testing')
+    try {
+      let got = ''
+      await streamChat([{ role: 'user', content: '说"连接成功"四个字' }], k, d => { got += d })
+      setTestStatus(got.length > 0 ? 'ok' : 'fail')
+    } catch {
+      setTestStatus('fail')
+    }
+  }
+
+  // ===== 标签页 / 分屏 =====
+  const [openTabs, setOpenTabs] = useState(['1', '2'])
+  const [panes, setPanes] = useState([{ id: 'pane-1', tabId: '2' }])
+  const [activePaneId, setActivePaneId] = useState('pane-1')
+  const [splitRatio, setSplitRatio] = useState(50)
+
+  // ===== 划词标记 =====
+  const [highlights, setHighlights] = useState([])
+  const [markerPos, setMarkerPos] = useState(null)
+  const [selectedText, setSelectedText] = useState('')
+
+  // ===== 右键菜单 / 查重弹窗 / 知识图谱 =====
+  const [contextMenu, setContextMenu] = useState(null)
+  const [dupDialog, setDupDialog] = useState(null)
+  const [graph, setGraph] = useState({ open: false, text: '', loading: false, error: '' })
+
+  const menuRef = useRef(null)
+  const tabsBarRef = useRef(null)
+  const splitContainerRef = useRef(null)
+  const renameInputRef = useRef(null)
+
+  const [tabDrag, setTabDrag] = useState(null)
+  const [draggingDivider, setDraggingDivider] = useState(false)
+  const [paneDrag, setPaneDrag] = useState(null)
+
+  // ===== 右键菜单关闭 =====
+  useEffect(() => {
+    function handleClickOutside(e) {
+      if (menuRef.current && !menuRef.current.contains(e.target)) setContextMenu(null)
+    }
+    if (contextMenu) document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [contextMenu])
+
+  function handleRightClick(e, nodeId) {
+    e.preventDefault(); e.stopPropagation()
+    setContextMenu({ x: e.clientX, y: e.clientY, nodeId })
+  }
+
+  // ===== 重命名 =====
+  const [renamingId, setRenamingId] = useState(null)
+  const [renameValue, setRenameValue] = useState('')
+
+  function startRename(nodeId, currentName) {
+    setContextMenu(null)
+    setRenamingId(nodeId)
+    setRenameValue(plainName(currentName))
+    requestAnimationFrame(() => { renameInputRef.current?.focus(); renameInputRef.current?.select() })
+  }
+
+  function confirmRename() {
+    if (!renamingId) return
+    const newName = renameValue.trim()
+    if (newName) {
+      setOutline(prev => {
+        function rename(nodes) {
+          return nodes.map(n => n.id === renamingId ? { ...n, name: newName } :
+            n.children && n.children.length > 0 ? { ...n, children: rename(n.children) } : n)
+        }
+        return rename(prev)
+      })
+    }
+    setRenamingId(null); setRenameValue('')
+  }
+
+  // ===== 删除节点 =====
+  function deleteNode(targetId) {
+    setOutline(prev => {
+      function remove(nodes) {
+        return nodes.filter(n => n.id !== targetId)
+          .map(n => ({ ...n, children: n.children && n.children.length > 0 ? remove(n.children) : [] }))
+      }
+      return remove(prev)
+    })
+    setOpenTabs(prev => prev.filter(t => t !== targetId))
+    setPanes(prev => {
+      const filtered = prev.filter(p => p.tabId !== targetId)
+      return filtered.length > 0 ? filtered : [{ id: 'pane-1', tabId: null }]
+    })
+    setContextMenu(null)
+  }
+
+  // ===== 标签 / pane 开关 =====
+  function openInPane(nodeId, paneId = activePaneId) {
+    setOpenTabs(prev => prev.includes(nodeId) ? prev : [...prev, nodeId])
+    setPanes(prev => prev.map(p => p.id === paneId ? { ...p, tabId: nodeId } : p))
+    setActivePaneId(paneId)
+  }
+
+  function closeTab(tabId, e) {
+    e.stopPropagation()
+    setOpenTabs(prev => prev.filter(t => t !== tabId))
+    setPanes(prev => {
+      const filtered = prev.filter(p => p.tabId !== tabId)
+      if (filtered.length === 0) return [{ id: 'pane-1', tabId: openTabs.filter(t => t !== tabId)[0] || null }]
+      return filtered
+    })
+  }
+
+  function closePane(paneId) {
+    setPanes(prev => {
+      const filtered = prev.filter(p => p.id !== paneId)
+      return filtered.length > 0 ? filtered : [{ id: 'pane-1', tabId: null }]
+    })
+    if (activePaneId === paneId) setActivePaneId(panes.find(p => p.id !== paneId)?.id || null)
+  }
+
+  function splitPane(tabId, side) {
+    setPanes(prev => {
+      if (prev.length === 1) {
+        const newPane = { id: 'pane-' + Date.now(), tabId }
+        return side === 'left' ? [newPane, prev[0]] : [prev[0], newPane]
+      }
+      const copy = [...prev]
+      if (side === 'left') copy[0] = { ...copy[0], tabId }
+      else copy[1] = { ...copy[1], tabId }
+      return copy
+    })
+    setOpenTabs(prev => prev.includes(tabId) ? prev : [...prev, tabId])
+  }
+
+  // ===== 标签拖拽（排序 / 下拖分屏） =====
+  function handleTabMouseDown(e, tabId) {
+    e.preventDefault()
+    setTabDrag({ tabId, startX: e.clientX, startY: e.clientY, mode: 'pending', dropSide: null, moved: false })
+  }
+
+  useEffect(() => {
+    if (!tabDrag) return
+    function onMove(e) {
+      const dx = e.clientX - tabDrag.startX
+      const dy = e.clientY - tabDrag.startY
+      let mode = tabDrag.mode
+      let dropSide = tabDrag.dropSide
+      if (mode === 'pending') {
+        if (dy > 25) mode = 'split'
+        else if (Math.abs(dx) > 5) mode = 'sort'
+      }
+      if (mode === 'sort' && tabsBarRef.current) {
+        const children = Array.from(tabsBarRef.current.children)
+        let targetIndex = openTabs.length - 1
+        for (let i = 0; i < children.length; i++) {
+          const r = children[i].getBoundingClientRect()
+          if (e.clientX < r.left + r.width / 2) { targetIndex = i; break }
+          targetIndex = i + 1
+        }
+        setOpenTabs(prev => {
+          const without = prev.filter(t => t !== tabDrag.tabId)
+          const idx = Math.min(targetIndex, without.length)
+          return [...without.slice(0, idx), tabDrag.tabId, ...without.slice(idx)]
+        })
+      }
+      if (mode === 'split' && splitContainerRef.current) {
+        const r = splitContainerRef.current.getBoundingClientRect()
+        dropSide = e.clientX < r.left + r.width / 2 ? 'left' : 'right'
+      }
+      setTabDrag(prev => prev ? { ...prev, mode, dropSide, moved: true } : null)
+    }
+    function onUp() {
+      if (tabDrag.mode === 'split' && tabDrag.dropSide) splitPane(tabDrag.tabId, tabDrag.dropSide)
+      else if (tabDrag.mode === 'pending' && !tabDrag.moved) openInPane(tabDrag.tabId)
+      setTabDrag(null)
+    }
+    document.addEventListener('mousemove', onMove)
+    document.addEventListener('mouseup', onUp)
+    return () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp) }
+  }, [tabDrag, openTabs])
+
+  // ===== 分屏 pane 拖拽换位 =====
+  function handlePaneDragStart(e, paneId) {
+    if (e.target.closest('.pane-close')) return
+    if (panes.length !== 2) return
+    setPaneDrag({ dragId: paneId, overId: null, startX: e.clientX, startY: e.clientY, active: false })
+  }
+
+  useEffect(() => {
+    if (!paneDrag) return
+    function onMove(e) {
+      const dx = Math.abs(e.clientX - paneDrag.startX)
+      const dy = Math.abs(e.clientY - paneDrag.startY)
+      const active = dx > 5 || dy > 5
+      let overId = null
+      if (active && splitContainerRef.current && panes.length === 2) {
+        const r = splitContainerRef.current.getBoundingClientRect()
+        const midX = r.left + r.width * (splitRatio / 100)
+        overId = e.clientX < midX ? panes[0].id : panes[1].id
+      }
+      setPaneDrag(prev => prev ? { ...prev, active: prev.active || active, overId } : null)
+    }
+    function onUp() {
+      if (paneDrag.active && paneDrag.overId && paneDrag.overId !== paneDrag.dragId) {
+        swapPanes(paneDrag.dragId, paneDrag.overId)
+      }
+      setPaneDrag(null)
+    }
+    document.addEventListener('mousemove', onMove)
+    document.addEventListener('mouseup', onUp)
+    return () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp) }
+  }, [paneDrag, panes, splitRatio])
+
+  function swapPanes(idA, idB) {
+    setPanes(prev => {
+      const i = prev.findIndex(p => p.id === idA)
+      const j = prev.findIndex(p => p.id === idB)
+      if (i === -1 || j === -1) return prev
+      const copy = [...prev]
+      const tmp = copy[i]; copy[i] = copy[j]; copy[j] = tmp
+      return copy
+    })
+    setSplitRatio(r => 100 - r)
+    setActivePaneId(idA)
+  }
+
+  // ===== 分隔条拖拽 =====
+  function handleDividerDown(e) {
+    e.preventDefault()
+    setDraggingDivider(true)
+  }
+
+  useEffect(() => {
+    if (!draggingDivider) return
+    function onMove(e) {
+      if (!splitContainerRef.current) return
+      const r = splitContainerRef.current.getBoundingClientRect()
+      let ratio = ((e.clientX - r.left) / r.width) * 100
+      ratio = Math.max(20, Math.min(80, ratio))
+      setSplitRatio(ratio)
+    }
+    function onUp() { setDraggingDivider(false) }
+    document.addEventListener('mousemove', onMove)
+    document.addEventListener('mouseup', onUp)
+    return () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp) }
+  }, [draggingDivider])
+
+  // ===== 划词标记 =====
+  function handleMouseUp(e) {
+    if (e.target.closest('.marker-btn') || e.target.closest('.hl-term')) return
+    const sel = window.getSelection()
+    const text = sel.toString().trim()
+    if (text.length > 0) {
+      const rect = sel.getRangeAt(0).getBoundingClientRect()
+      setSelectedText(text)
+      setMarkerPos({ x: rect.left + rect.width / 2, y: rect.top - 10 })
+    } else setMarkerPos(null)
+  }
+
+  function handleMouseDown(e) {
+    if (!e.target.closest('.marker-btn')) setMarkerPos(null)
+  }
+
+  function markText() {
+    if (!selectedText) return
+    if (highlights.some(h => h.text === selectedText)) {
+      setMarkerPos(null); window.getSelection().removeAllRanges(); return
+    }
+    setHighlights([...highlights, { text: selectedText }])
+    setMarkerPos(null); window.getSelection().removeAllRanges()
+  }
+
+  // ===== 查重 / 唯一命名 =====
+  function collectAllNames(nodes) {
+    const set = new Set()
+    function walk(ns) {
+      for (const n of ns) {
+        set.add(plainName(n.name))
+        if (n.children && n.children.length > 0) walk(n.children)
+      }
+    }
+    walk(nodes)
+    return set
+  }
+
+  function generateUniqueName(nodes, base) {
+    const names = collectAllNames(nodes)
+    if (!names.has(base)) return base
+    let i = 1
+    while (names.has(`${base}（${i}）`)) i++
+    return `${base}（${i}）`
+  }
+
+  function findNodeByName(nodes, name) {
+    for (const n of nodes) {
+      if (plainName(n.name) === name) return n
+      if (n.children && n.children.length > 0) {
+        const f = findNodeByName(n.children, name)
+        if (f) return f
+      }
+    }
+    return null
+  }
+
+  function addChildToNode(parentTabId, term) {
+    if (!parentTabId) return
+    const existing = findNodeByName(outline, term)
+    if (existing) {
+      const nextName = generateUniqueName(outline, term)
+      setDupDialog({ term, existingNodeId: existing.id, parentTabId, nextName })
+      return
+    }
+    actuallyAddChild(parentTabId, term)
+  }
+
+  function actuallyAddChild(parentTabId, term) {
+    const finalName = `✨ ${generateUniqueName(outline, term)}`
+    const newChild = { id: 'n-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), name: finalName, children: [], messages: [] }
+    setOutline(prev => {
+      function insert(nodes) {
+        return nodes.map(n => n.id === parentTabId ? { ...n, children: [...n.children, newChild] } :
+          n.children && n.children.length > 0 ? { ...n, children: insert(n.children) } : n)
+      }
+      return insert(prev)
+    })
+  }
+
+  // ===== 🤖 发送消息（流式） =====
+  async function sendMessage(tabId, text) {
+    if (!text.trim() || !tabId) return
+    if (!apiKey) { setShowSettings(true); return }
+
+    const userText = text.trim()
+    const tempId = 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)
+
+    // 历史上下文（只取已完成的消息；ai → assistant，修复 unknown variant `ai`）
+    const history = findMessages(outline, tabId)
+      .filter(m => !m.loading && !m.error && !m.streaming)
+      .map(m => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.text }))
+
+    // 1) 立即上屏：用户消息 + 流式占位气泡
+    setOutline(prev => appendMessages(prev, tabId, [
+      { role: 'user', text: userText },
+      { role: 'ai', text: '', loading: true, streaming: true, id: tempId }
+    ]))
+
+    const messages = [
+      { role: 'system', content: SYSTEM_PROMPT },
+      ...history,
+      { role: 'user', content: userText }
+    ]
+
+    try {
+      await streamChat(messages, apiKey, delta => {
+        setOutline(prev => updateNodeMessage(prev, tabId, tempId, m => ({
+          ...m, text: (m.text || '') + delta, loading: false
+        })))
+      })
+      setOutline(prev => updateNodeMessage(prev, tabId, tempId, m => ({
+        ...m, loading: false, streaming: false
+      })))
+    } catch (err) {
+      setOutline(prev => updateNodeMessage(prev, tabId, tempId, m => ({
+        ...m, loading: false, streaming: false, error: true,
+        text: `❌ 请求失败：${err.message}\n\n请检查 API Key 是否正确、余额是否充足。`
+      })))
+    }
+  }
+
+  // ===== 🕸️ 生成知识图谱（流式） =====
+  async function generateGraph() {
+    if (!apiKey) { setShowSettings(true); return }
+    const terms = Array.from(collectAllNames(outline)).filter(Boolean)
+    if (terms.length === 0) return
+
+    setGraph({ open: true, text: '', loading: true, error: '' })
+
+    const messages = [
+      { role: 'system', content: '你是知识图谱专家。请用 Markdown 输出，使用 ## 标题、- 列表、**加粗** 和表格来组织内容。' },
+      {
+        role: 'user',
+        content: `以下是用户在学习中查阅过的名词：${terms.join('、')}。\n\n请基于客观资料，把这些名词整理成一份知识图谱，要求：\n1. 用 ## 分主题归类；\n2. 每个名词用 **名词** 加粗，并用一句话解释其含义；\n3. 明确标注名词之间的**关系**（例如"属于""依赖于""应用于""区别于"），可用列表或表格呈现；\n4. 最后给出建议的学习先后顺序。`
+      }
+    ]
+
+    try {
+      await streamChat(messages, apiKey, delta => {
+        setGraph(g => ({ ...g, text: g.text + delta, loading: false }))
+      })
+      setGraph(g => ({ ...g, loading: false }))
+    } catch (err) {
+      setGraph(g => ({ ...g, loading: false, error: err.message }))
+    }
+  }
+
+  // ===== 大纲长按拖拽 =====
+  const [dragState, setDragState] = useState(null)
+  const [isDragging, setIsDragging] = useState(false)
+  const longPressTimer = useRef(null)
+
+  function handleDragStart(e, nodeId) {
+    if (e.button !== 0) return
+    longPressTimer.current = setTimeout(() => {
+      setIsDragging(true)
+      setDragState({ dragId: nodeId, overId: null, position: null })
+    }, 500)
+  }
+
+  function handleDragEnd() {
+    if (longPressTimer.current) { clearTimeout(longPressTimer.current); longPressTimer.current = null }
+  }
+
+  useEffect(() => {
+    if (!isDragging) return
+    function onUp() {
+      if (dragState?.dragId && dragState?.overId && dragState?.position) {
+        moveNode(dragState.dragId, dragState.overId, dragState.position)
+      }
+      setIsDragging(false); setDragState(null)
+    }
+    window.addEventListener('mouseup', onUp)
+    return () => window.removeEventListener('mouseup', onUp)
+  }, [isDragging, dragState])
+
+  function moveNode(dragId, overId, position) {
+    if (dragId === overId || isDescendant(outline, dragId, overId)) return
+    setOutline(prev => {
+      let dragged = null
+      function extract(nodes) {
+        const res = []
+        for (const n of nodes) {
+          if (n.id === dragId) { dragged = n; continue }
+          res.push({ ...n, children: n.children && n.children.length > 0 ? extract(n.children) : [] })
+        }
+        return res
+      }
+      let tree = extract(prev)
+      if (!dragged) return prev
+      function insert(nodes) {
+        const res = []
+        for (const n of nodes) {
+          if (n.id === overId) {
+            if (position === 'before') { res.push(dragged); res.push(n) }
+            else if (position === 'after') { res.push(n); res.push(dragged) }
+            else if (position === 'inside') { res.push({ ...n, children: [...(n.children || []), dragged] }) }
+          } else res.push({ ...n, children: n.children && n.children.length > 0 ? insert(n.children) : [] })
+        }
+        return res
+      }
+      if (position === 'inside') return insert(tree)
+      const res = []; let done = false
+      for (const n of tree) {
+        if (n.id === overId) {
+          if (position === 'before') { res.push(dragged); res.push(n) } else { res.push(n); res.push(dragged) }
+          done = true
+        } else res.push(n)
+      }
+      return done ? res : insert(tree)
+    })
+  }
+
+  function handleDragOver(e, nodeId) {
+    if (!isDragging || !dragState || dragState.dragId === nodeId || isDescendant(outline, dragState.dragId, nodeId)) return
+    const r = e.currentTarget.getBoundingClientRect()
+    const offsetY = e.clientY - r.top
+    const pos = offsetY < r.height * 0.25 ? 'before' : offsetY > r.height * 0.75 ? 'after' : 'inside'
+    setDragState({ ...dragState, overId: nodeId, position: pos })
+  }
+
+  return (
+    <div style={{ display: 'flex', height: '100vh', backgroundColor: '#f9fafb' }} onMouseDown={handleMouseDown} onMouseUp={handleMouseUp}>
+      <style dangerouslySetInnerHTML={{ __html: GLOBAL_CSS }} />
+
+      {/* ===== 左侧大纲 ===== */}
+      <aside style={{ width: '280px', backgroundColor: 'white', borderRight: '1px solid #e5e7eb', display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
+        <div style={{ padding: '16px 8px', overflowY: 'auto', flex: 1 }}>
+          <h2 style={{ fontSize: '12px', fontWeight: 'bold', color: '#6b7280', marginBottom: '12px', letterSpacing: '0.05em', paddingLeft: '8px' }}>学习大纲</h2>
+          <OutlineTree
+            nodes={outline} activeId={panes.find(p => p.id === activePaneId)?.tabId}
+            onSelect={(nid) => openInPane(nid)}
+            onRightClick={handleRightClick} renamingId={renamingId} renameValue={renameValue}
+            setRenameValue={setRenameValue} renameInputRef={renameInputRef}
+            confirmRename={confirmRename} startRename={startRename}
+            dragState={dragState} isDragging={isDragging}
+            onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDragOver={handleDragOver}
+          />
+        </div>
+        <div style={{ padding: '12px 8px', borderTop: '1px solid #e5e7eb', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <button onClick={() => setShowSettings(true)} style={{
+            width: '100%', padding: '9px 16px', backgroundColor: apiKey ? '#ecfdf5' : '#fef2f2',
+            color: apiKey ? '#059669' : '#dc2626', border: '1px solid', borderRadius: '8px',
+            borderColor: apiKey ? '#a7f3d0' : '#fecaca',
+            fontSize: '13px', fontWeight: '500', cursor: 'pointer',
+            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px'
+          }}>
+            {apiKey ? '✅ API 已配置' : '⚙️ 设置 API Key'}
+          </button>
+          <button onClick={generateGraph} style={{ width: '100%', padding: '10px 16px', backgroundColor: '#7c3aed', color: 'white', border: 'none', borderRadius: '8px', fontSize: '14px', fontWeight: '500', cursor: 'pointer' }}
+            onMouseEnter={e => e.target.style.backgroundColor = '#6d28d9'} onMouseLeave={e => e.target.style.backgroundColor = '#7c3aed'}>
+            🕸️ 生成知识图谱
+          </button>
+        </div>
+      </aside>
+
+      {/* ===== 右侧主区域 ===== */}
+      <main style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        <div ref={tabsBarRef} style={{ display: 'flex', backgroundColor: '#f3f4f6', borderBottom: '1px solid #e5e7eb', padding: '8px 8px 0 8px', gap: '4px', overflowX: 'auto', flexShrink: 0 }}>
+          {openTabs.map(tabId => {
+            const name = plainName(findNodeName(outline, tabId))
+            const isActive = panes.some(p => p.id === activePaneId && p.tabId === tabId)
+            const isDraggingThis = tabDrag?.tabId === tabId
+            return (
+              <div key={tabId} onMouseDown={(e) => handleTabMouseDown(e, tabId)} style={{
+                display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 12px', borderRadius: '8px 8px 0 0',
+                backgroundColor: isActive ? 'white' : 'transparent',
+                border: isActive ? '1px solid #e5e7eb' : '1px solid transparent',
+                borderBottom: isActive ? '1px solid white' : '1px solid transparent',
+                fontSize: '13px', color: isActive ? '#1d4ed8' : '#6b7280',
+                cursor: isDraggingThis ? 'grabbing' : 'pointer', fontWeight: isActive ? '500' : '400',
+                marginTop: isActive ? '0' : '4px', opacity: isDraggingThis ? 0.6 : 1, userSelect: 'none'
+              }}>
+                <span>{name}</span>
+                <span onClick={(e) => closeTab(tabId, e)} style={{ fontSize: '14px', color: '#9ca3af', padding: '0 2px', borderRadius: '4px' }}
+                  onMouseEnter={e => e.target.style.backgroundColor = '#fee2e2'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>×</span>
+              </div>
+            )
+          })}
+        </div>
+
+        <div ref={splitContainerRef} style={{ position: 'relative', flex: 1, display: 'flex', overflow: 'hidden' }}>
+          {panes.map((pane, idx) => (
+            <PaneView
+              key={pane.id}
+              pane={pane}
+              paneStyle={panes.length === 2 ? (idx === 0 ? { width: `${splitRatio}%` } : { flex: 1 }) : { width: '100%' }}
+              canClose={panes.length > 1}
+              isActive={activePaneId === pane.id}
+              onFocus={() => setActivePaneId(pane.id)}
+              onClose={() => closePane(pane.id)}
+              messages={findMessages(outline, pane.tabId)}
+              nodeName={plainName(findNodeName(outline, pane.tabId))}
+              highlights={highlights}
+              onTermClick={(term) => addChildToNode(pane.tabId, term)}
+              onSend={(text) => sendMessage(pane.tabId, text)}
+              isPaneDragging={paneDrag?.dragId === pane.id && paneDrag?.active}
+              isPaneDropTarget={paneDrag?.active && paneDrag?.overId === pane.id && paneDrag?.dragId !== pane.id}
+              onPaneDragStart={handlePaneDragStart}
+              hasKey={!!apiKey}
+            />
+          ))}
+
+          {panes.length === 2 && (
+            <div onMouseDown={handleDividerDown} style={{ width: 4, cursor: 'col-resize', backgroundColor: draggingDivider ? '#2563eb' : '#e5e7eb', flexShrink: 0 }} />
+          )}
+
+          {tabDrag?.mode === 'split' && (
+            <>
+              <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: '50%', backgroundColor: tabDrag.dropSide === 'left' ? 'rgba(37,99,235,0.15)' : 'rgba(0,0,0,0.02)', border: tabDrag.dropSide === 'left' ? '2px dashed #2563eb' : 'none', zIndex: 200, pointerEvents: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <span style={{ color: '#1d4ed8', fontWeight: 'bold', backgroundColor: 'white', padding: '4px 10px', borderRadius: '6px' }}>← 放到左侧分屏</span>
+              </div>
+              <div style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: '50%', backgroundColor: tabDrag.dropSide === 'right' ? 'rgba(37,99,235,0.15)' : 'rgba(0,0,0,0.02)', border: tabDrag.dropSide === 'right' ? '2px dashed #2563eb' : 'none', zIndex: 200, pointerEvents: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <span style={{ color: '#1d4ed8', fontWeight: 'bold', backgroundColor: 'white', padding: '4px 10px', borderRadius: '6px' }}>放到右侧分屏 →</span>
+              </div>
+            </>
+          )}
+        </div>
+      </main>
+
+      {/* 划词「标记」按钮 */}
+      {markerPos && (
+        <button className="marker-btn" onClick={markText} style={{ position: 'fixed', left: markerPos.x, top: markerPos.y, transform: 'translate(-50%, -100%)', backgroundColor: '#7c3aed', color: 'white', border: 'none', borderRadius: '8px', padding: '6px 12px', fontSize: '12px', fontWeight: '600', cursor: 'pointer', boxShadow: '0 2px 8px rgba(124,58,237,0.4)', zIndex: 999 }}>
+          🏷️ 标记
+        </button>
+      )}
+
+      {/* 右键菜单 */}
+      {contextMenu && (
+        <div ref={menuRef} style={{ position: 'fixed', left: contextMenu.x, top: contextMenu.y, backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '8px', boxShadow: '0 4px 12px rgba(0,0,0,0.15)', padding: '4px', zIndex: 2000, minWidth: '120px' }}>
+          <div onClick={() => { startRename(contextMenu.nodeId, findNodeName(outline, contextMenu.nodeId)) }} style={{ padding: '8px 12px', fontSize: '13px', color: '#374151', cursor: 'pointer', borderRadius: '4px' }}
+            onMouseEnter={e => e.target.style.backgroundColor = '#f3f4f6'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>✏️ 重命名</div>
+          <div onClick={() => deleteNode(contextMenu.nodeId)} style={{ padding: '8px 12px', fontSize: '13px', color: '#dc2626', cursor: 'pointer', borderRadius: '4px' }}
+            onMouseEnter={e => e.target.style.backgroundColor = '#fef2f2'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>🗑️ 删除</div>
+        </div>
+      )}
+
+      {/* API Key 设置弹窗 */}
+      {showSettings && (
+        <div onClick={() => apiKey && setShowSettings(false)} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 5000 }}>
+          <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', borderRadius: '14px', padding: '26px', width: '440px', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
+            <h3 style={{ fontSize: '18px', fontWeight: 'bold', color: '#1f2937', marginBottom: '6px' }}>🔑 配置你的 DeepSeek API Key</h3>
+            <p style={{ fontSize: '12px', color: '#6b7280', marginBottom: '16px', lineHeight: '1.7' }}>
+              Key 只保存在<b>你自己的浏览器</b>里，不会上传服务器、不会分享给他人。每位使用者配置自己的 Key，费用各自承担。
+            </p>
+            <div style={{ marginBottom: '10px' }}>
+              <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>API Key（sk- 开头）</div>
+              <input type="password" value={keyInput} onChange={e => { setKeyInput(e.target.value); setTestStatus(null) }}
+                placeholder="sk-xxxxxxxxxxxxxxxx"
+                style={{ width: '100%', border: '1px solid #d1d5db', borderRadius: '8px', padding: '10px 12px', fontSize: '13px', outline: 'none', boxSizing: 'border-box' }} />
+            </div>
+            <div style={{ fontSize: '11px', color: '#9ca3af', marginBottom: '16px', lineHeight: '1.6' }}>
+              还没有 Key？访问 <b>platform.deepseek.com</b> → 注册 → 左侧「API Keys」→ 创建 → 复制粘贴到这里。<br />💰 费用极低，充 5 元可用很久。
+            </div>
+            {testStatus === 'ok' && <div style={{ padding: '8px 12px', backgroundColor: '#ecfdf5', color: '#059669', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>✅ 连接成功！API Key 有效</div>}
+            {testStatus === 'fail' && <div style={{ padding: '8px 12px', backgroundColor: '#fef2f2', color: '#dc2626', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>❌ 连接失败，请检查 Key 是否正确、余额是否充足</div>}
+            {testStatus === 'testing' && <div style={{ padding: '8px 12px', backgroundColor: '#eff6ff', color: '#1d4ed8', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>⏳ 正在测试连接...</div>}
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+              <button onClick={testKey} disabled={testStatus === 'testing'}
+                style={{ padding: '9px 16px', borderRadius: '8px', border: '1px solid #d1d5db', backgroundColor: 'white', color: '#374151', fontSize: '13px', cursor: 'pointer' }}>测试连接</button>
+              <button onClick={saveKey}
+                style={{ padding: '9px 20px', borderRadius: '8px', border: 'none', backgroundColor: '#2563eb', color: 'white', fontSize: '13px', fontWeight: '500', cursor: 'pointer' }}>保存</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 查重弹窗 */}
+      {dupDialog && (
+        <div onClick={() => setDupDialog(null)} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4000 }}>
+          <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', borderRadius: '12px', padding: '24px', width: '360px', boxShadow: '0 10px 30px rgba(0,0,0,0.2)' }}>
+            <h3 style={{ fontSize: '16px', fontWeight: 'bold', color: '#1f2937', marginBottom: '10px' }}>该节点已存在</h3>
+            <p style={{ fontSize: '14px', color: '#4b5563', marginBottom: '22px', lineHeight: '1.7' }}>
+              大纲中已存在「<strong style={{ color: '#1d4ed8' }}>{dupDialog.term}</strong>」节点，是否跳转到该节点？
+              <br />
+              <span style={{ fontSize: '12px', color: '#9ca3af' }}>选择“否”将在当前位置下新建为「<strong style={{ color: '#7c3aed' }}>{dupDialog.nextName}</strong>」。</span>
+            </p>
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+              <button onClick={() => { actuallyAddChild(dupDialog.parentTabId, dupDialog.term); setDupDialog(null) }}
+                style={{ padding: '8px 16px', borderRadius: '8px', border: '1px solid #d1d5db', backgroundColor: 'white', color: '#374151', fontSize: '13px', cursor: 'pointer' }}>
+                否，新建为「{dupDialog.nextName}」
+              </button>
+              <button onClick={() => { openInPane(dupDialog.existingNodeId); setDupDialog(null) }}
+                style={{ padding: '8px 16px', borderRadius: '8px', border: 'none', backgroundColor: '#2563eb', color: 'white', fontSize: '13px', fontWeight: '500', cursor: 'pointer' }}>是，跳转</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 知识图谱弹窗（流式） */}
+      {graph.open && (
+        <div onClick={() => setGraph(g => ({ ...g, open: false }))} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4500 }}>
+          <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', borderRadius: '14px', width: '720px', maxHeight: '80vh', display: 'flex', flexDirection: 'column', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
+            <div style={{ padding: '16px 20px', borderBottom: '1px solid #e5e7eb', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ fontSize: '16px', fontWeight: 'bold', color: '#1f2937' }}>🕸️ 知识图谱</h3>
+              <span onClick={() => setGraph(g => ({ ...g, open: false }))} style={{ cursor: 'pointer', color: '#9ca3af', fontSize: '18px' }}>×</span>
+            </div>
+            <div style={{ padding: '20px', overflowY: 'auto', flex: 1 }}>
+              {graph.loading && <div style={{ color: '#6b7280', fontSize: '13px' }}>⏳ 正在生成知识图谱...</div>}
+              {graph.error && <div style={{ color: '#dc2626', fontSize: '13px' }}>❌ {graph.error}</div>}
+              {graph.text && <MarkdownView text={graph.text} highlights={[]} onTermClick={() => {}} />}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 拖拽提示条 */}
+      {isDragging && (
+        <div style={{ position: 'fixed', top: 12, left: '50%', transform: 'translateX(-50%)', backgroundColor: '#1d4ed8', color: 'white', padding: '6px 14px', borderRadius: '9999px', fontSize: '12px', zIndex: 3000, pointerEvents: 'none' }}>
+          拖到目标位置松手 · 上/下=排序 · 中间=成为子节点
+        </div>
+      )}
+      {tabDrag?.mode === 'split' && (
+        <div style={{ position: 'fixed', top: 12, left: '50%', transform: 'translateX(-50%)', backgroundColor: '#7c3aed', color: 'white', padding: '6px 14px', borderRadius: '9999px', fontSize: '12px', zIndex: 3000, pointerEvents: 'none' }}>
+          松手放到{tabDrag.dropSide === 'left' ? '左' : '右'}侧形成分屏
+        </div>
+      )}
+      {paneDrag?.active && (
+        <div style={{ position: 'fixed', top: 12, left: '50%', transform: 'translateX(-50%)', backgroundColor: '#059669', color: 'white', padding: '6px 14px', borderRadius: '9999px', fontSize: '12px', zIndex: 3000, pointerEvents: 'none' }}>
+          拖到另一个分屏上松手，交换位置
+        </div>
+      )}
+    </div>
+  )
+}
+
+/* ============================================================
+   Pane 组件（每个对话流）
+   ============================================================ */
+function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey }) {
+  const [input, setInput] = useState('')
+  const [sending, setSending] = useState(false)
+
+  async function handleSend() {
+    if (!input.trim() || sending) return
+    const text = input
+    setInput('')
+    setSending(true)
+    await onSend(text)
+    setSending(false)
+  }
+
+  return (
+    <div onMouseDown={onFocus} style={{
+      ...paneStyle, display: 'flex', flexDirection: 'column', borderLeft: '1px solid #e5e7eb',
+      backgroundColor: isActive ? 'white' : '#fafafa', overflow: 'hidden', position: 'relative',
+      opacity: isPaneDragging ? 0.5 : 1,
+      outline: isPaneDropTarget ? '3px dashed #2563eb' : 'none',
+      outlineOffset: '-3px'
+    }}>
+      {/* 标题栏（分屏拖拽把手） */}
+      <div onMouseDown={(e) => onPaneDragStart(e, pane.id)}
+        style={{
+          padding: '8px 16px', borderBottom: '1px solid #e5e7eb', display: 'flex', alignItems: 'center',
+          justifyContent: 'space-between', backgroundColor: '#f9fafb', flexShrink: 0,
+          cursor: isPaneDragging ? 'grabbing' : 'grab', userSelect: 'none'
+        }}>
+        <span style={{ fontSize: '13px', fontWeight: '600', color: isActive ? '#1d4ed8' : '#374151' }}>
+          ⠿ 📂 {nodeName || '未选择节点'}
+        </span>
+        {canClose && <span className="pane-close" onClick={onClose} style={{ cursor: 'pointer', color: '#9ca3af', fontSize: '16px', padding: '0 4px' }} title="关闭分屏">×</span>}
+      </div>
+
+      {/* 消息区 */}
+      <div style={{ flex: 1, padding: '16px', overflowY: 'auto' }}>
+        {!pane.tabId ? (
+          <div style={{ textAlign: 'center', color: '#9ca3af', fontSize: '14px', marginTop: '60px' }}>从左侧大纲选择节点</div>
+        ) : messages.length === 0 ? (
+          <div style={{ textAlign: 'center', color: '#9ca3af', fontSize: '13px', marginTop: '40px' }}>还没有对话，在下方提问开始学习 🎓</div>
+        ) : (
+          messages.map((msg, i) => (
+            <div key={i} style={{ display: 'flex', justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start', marginBottom: '14px' }}>
+              <div style={{
+                backgroundColor: msg.role === 'user' ? '#2563eb' : (msg.error ? '#fef2f2' : 'white'),
+                color: msg.role === 'user' ? 'white' : (msg.error ? '#dc2626' : '#1f2937'),
+                border: msg.role === 'ai' && !msg.error ? '1px solid #e5e7eb' : 'none',
+                borderRadius: msg.role === 'user' ? '16px 16px 4px 16px' : '16px 16px 16px 4px',
+                padding: msg.role === 'user' ? '8px 14px' : '12px 16px',
+                maxWidth: msg.role === 'user' ? '80%' : '100%',
+                fontSize: '13px', lineHeight: '1.6'
+              }}>
+                {msg.loading ? (
+                  <span style={{ color: '#6b7280' }}>⏳ AI 正在思考...</span>
+                ) : msg.role === 'ai' ? (
+                  <MarkdownView text={msg.text} highlights={highlights} onTermClick={onTermClick} />
+                ) : msg.text}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* 输入框 */}
+      {pane.tabId && (
+        <div style={{ borderTop: '1px solid #e5e7eb', padding: '12px', backgroundColor: 'white', flexShrink: 0 }}>
+          <div style={{ display: 'flex', gap: '6px' }}>
+            <input type="text" value={input}
+              onChange={e => setInput(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend() } }}
+              disabled={sending}
+              placeholder={hasKey ? `在"${nodeName}"中提问... ↩` : '请先配置 API Key'}
+              style={{
+                flex: 1, border: '1px solid #d1d5db', borderRadius: '8px', padding: '8px 12px',
+                fontSize: '13px', outline: 'none', backgroundColor: sending ? '#f3f4f6' : 'white', color: '#1f2937'
+              }} />
+            <button onClick={handleSend} disabled={sending} style={{
+              backgroundColor: sending ? '#9ca3af' : '#2563eb', color: 'white',
+              padding: '8px 14px', borderRadius: '8px', fontSize: '13px', fontWeight: '500',
+              border: 'none', cursor: sending ? 'not-allowed' : 'pointer'
+            }}>
+              {sending ? '生成中' : '发送'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 分屏交换提示 */}
+      {isPaneDropTarget && (
+        <div style={{ position: 'absolute', inset: 0, backgroundColor: 'rgba(37,99,235,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', zIndex: 100 }}>
+          <span style={{ backgroundColor: '#2563eb', color: 'white', padding: '6px 14px', borderRadius: '8px', fontSize: '13px', fontWeight: '600' }}>⇄ 交换到此处</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/* ============================================================
+   大纲递归组件
+   ============================================================ */
+function OutlineTree({ nodes, activeId, onSelect, onRightClick, renamingId, renameValue, setRenameValue, renameInputRef, confirmRename, startRename, dragState, isDragging, onDragStart, onDragEnd, onDragOver, depth = 0 }) {
+  return nodes.map(node => {
+    const isDragOver = dragState?.overId === node.id
+    const showBefore = isDragOver && dragState.position === 'before'
+    const showAfter = isDragOver && dragState.position === 'after'
+    const inside = isDragOver && dragState.position === 'inside'
+    return (
+      <div key={node.id}>
+        {showBefore && <div style={{ height: 2, backgroundColor: '#2563eb', marginLeft: depth * 16 + 8 }} />}
+        <div onClick={() => { if (!isDragging) onSelect(node.id) }}
+          onContextMenu={e => onRightClick(e, node.id)}
+          onMouseDown={e => onDragStart(e, node.id)} onMouseUp={onDragEnd} onMouseLeave={onDragEnd} onMouseMove={e => onDragOver(e, node.id)}
+          style={{
+            display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 8px', marginLeft: depth * 16, borderRadius: '6px', fontSize: '14px',
+            color: node.id === activeId ? '#1d4ed8' : '#374151',
+            backgroundColor: inside ? '#dbeafe' : (node.id === activeId ? '#eff6ff' : 'transparent'),
+            outline: inside ? '2px solid #2563eb' : 'none',
+            opacity: dragState?.dragId === node.id ? 0.4 : 1,
+            cursor: isDragging ? 'grabbing' : 'pointer', userSelect: 'none'
+          }}
+          onMouseEnter={e => { if (node.id !== activeId && !isDragging) e.target.style.backgroundColor = '#f3f4f6' }}
+          onMouseLeave={e => { if (node.id !== activeId && !isDragging) e.target.style.backgroundColor = 'transparent' }}>
+          <span style={{ color: '#9ca3af', fontSize: '12px' }}>{depth === 0 ? '📚' : '├─'}</span>
+          {renamingId === node.id ? (
+            <input ref={renameInputRef} value={renameValue} onChange={e => setRenameValue(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') confirmRename() }} onBlur={confirmRename} onClick={e => e.stopPropagation()}
+              style={{ flex: 1, fontSize: '14px', border: '1px solid #3b82f6', borderRadius: '4px', padding: '2px 6px', outline: 'none' }} />
+          ) : <span>{plainName(node.name)}</span>}
+        </div>
+        {showAfter && <div style={{ height: 2, backgroundColor: '#2563eb', marginLeft: depth * 16 + 8 }} />}
+        {node.children && node.children.length > 0 && (
+          <OutlineTree nodes={node.children} activeId={activeId} onSelect={onSelect} onRightClick={onRightClick}
+            renamingId={renamingId} renameValue={renameValue} setRenameValue={setRenameValue} renameInputRef={renameInputRef}
+            confirmRename={confirmRename} startRename={startRename} dragState={dragState} isDragging={isDragging}
+            onDragStart={onDragStart} onDragEnd={onDragEnd} onDragOver={onDragOver} depth={depth + 1} />
+        )}
+      </div>
+    )
+  })
+}
