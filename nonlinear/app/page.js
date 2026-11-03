@@ -715,6 +715,24 @@ export default function Home() {
     })
   }
 
+  // 从右键菜单新建一个空节点：立刻可命名，并直接打开它的标签
+  function addEmptyBranch(parentId) {
+    setContextMenu(null)
+    if (!parentId) return
+    const name = generateUniqueName(outline, '新分支')
+    const newId = 'n-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6)
+    const newChild = { id: newId, name, children: [], messages: [] }
+    setOutline(prev => {
+      function insert(nodes) {
+        return nodes.map(n => n.id === parentId ? { ...n, children: [...n.children, newChild] } :
+          n.children && n.children.length > 0 ? { ...n, children: insert(n.children) } : n)
+      }
+      return insert(prev)
+    })
+    openInPane(newId)
+    startRename(newId, name)
+  }
+
   // ===== 🤖 发送消息（流式） =====
   async function sendMessage(tabId, text) {
     if (!text.trim() || !tabId) return
@@ -1022,6 +1040,8 @@ export default function Home() {
         <div ref={menuRef} style={{ position: 'fixed', left: contextMenu.x, top: contextMenu.y, backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '8px', boxShadow: '0 4px 12px rgba(0,0,0,0.15)', padding: '4px', zIndex: 2000, minWidth: '120px' }}>
           <div data-testid="menu-rename" onClick={() => { startRename(contextMenu.nodeId, findNodeName(outline, contextMenu.nodeId)) }} style={{ padding: '8px 12px', fontSize: '13px', color: '#374151', cursor: 'pointer', borderRadius: '4px' }}
             onMouseEnter={e => e.target.style.backgroundColor = '#f3f4f6'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>✏️ 重命名</div>
+          <div data-testid="menu-new-branch" onClick={() => addEmptyBranch(contextMenu.nodeId)} style={{ padding: '8px 12px', fontSize: '13px', color: '#374151', cursor: 'pointer', borderRadius: '4px' }}
+            onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f3f4f6'} onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>＋ 新建空白分支</div>
           <div data-testid="menu-delete" onClick={() => deleteNode(contextMenu.nodeId)} style={{ padding: '8px 12px', fontSize: '13px', color: '#dc2626', cursor: 'pointer', borderRadius: '4px' }}
             onMouseEnter={e => e.target.style.backgroundColor = '#fef2f2'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>🗑️ 删除</div>
         </div>

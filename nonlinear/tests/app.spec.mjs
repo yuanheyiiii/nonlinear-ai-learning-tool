@@ -604,3 +604,29 @@ test('高亮词：点击可加入大纲或删除标记', { tag: ['@F-30'] }, asy
   const saved = await page.evaluate(k => JSON.parse(localStorage.getItem(k)).highlights, STORAGE_KEY)
   expect(saved).toHaveLength(0)
 })
+
+// ---------------------------------------------------------------- 新建空白分支
+
+test('大纲：右键可新建空白子节点并直接命名', { tag: ['@F-31'] }, async ({ page }) => {
+  await seed(page)
+  await page.goto('/')
+
+  await node(page, '代理函数').click({ button: 'right' })
+  await page.getByTestId('menu-new-branch').click()
+
+  // 新建后立即进入重命名，输入的默认名是「新分支」
+  const input = page.locator('[data-testid="outline-node"] input')
+  await expect(input).toBeVisible()
+  await expect(input).toHaveValue('新分支')
+  await input.fill('采集策略')
+  await input.press('Enter')
+
+  await expect(node(page, '采集策略')).toHaveCount(1)
+  await expect.poll(async () =>
+    page.getByTestId('outline-node').evaluateAll(els => els.map(e => e.getAttribute('data-node-name')))
+  ).toEqual(['贝叶斯优化', '高斯过程', '代理函数', '采集策略', '采集函数', '神经网络基础'])
+
+  // 同时打开该分支的标签，是一个空对话
+  await expect(page.locator('[data-testid="tab"][data-tab-name="采集策略"]')).toHaveCount(1)
+  await expect(page.getByTestId('messages')).toContainText('还没有对话')
+})
