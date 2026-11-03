@@ -630,3 +630,39 @@ test('大纲：右键可新建空白子节点并直接命名', { tag: ['@F-31'] 
   await expect(page.locator('[data-testid="tab"][data-tab-name="采集策略"]')).toHaveCount(1)
   await expect(page.getByTestId('messages')).toContainText('还没有对话')
 })
+
+// ---------------------------------------------------------------- 大纲层级收起
+
+test('大纲：有子节点的层级可收起展开，状态随存档保留', { tag: ['@F-32'] }, async ({ page }) => {
+  await seed(page)
+  await page.goto('/')
+  await expect(node(page, '高斯过程')).toHaveCount(1)
+
+  const toggle = node(page, '贝叶斯优化').locator('[data-testid="node-toggle"]')
+  await expect(toggle).toHaveCount(1)
+
+  // 收起：子节点隐藏，父节点仍在，且不会误切标签
+  await toggle.click()
+  await expect(node(page, '高斯过程')).toHaveCount(0)
+  await expect(node(page, '代理函数')).toHaveCount(0)
+  await expect(node(page, '贝叶斯优化')).toHaveCount(1)
+  await expect(page.getByTestId('tab')).toHaveCount(2)
+
+  // 展开：子节点回来
+  await toggle.click()
+  await expect(node(page, '高斯过程')).toHaveCount(1)
+
+  // 叶子节点没有折叠箭头
+  await expect(node(page, '高斯过程').locator('[data-testid="node-toggle"]')).toHaveCount(0)
+
+  // 收起状态写入存档，刷新后保持
+  await toggle.click()
+  await page.waitForTimeout(700)
+  await page.reload()
+  await expect(node(page, '高斯过程')).toHaveCount(0)
+
+  // 在被收起的父节点下新建分支时，自动展开以便看到新节点
+  await node(page, '贝叶斯优化').click({ button: 'right' })
+  await page.getByTestId('menu-new-branch').click()
+  await expect(node(page, '新分支')).toHaveCount(1)
+})

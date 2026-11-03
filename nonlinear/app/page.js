@@ -313,6 +313,7 @@ export default function Home() {
   // ===== 划词标记 =====
   const [highlights, setHighlights] = useState([])
   const [termMenu, setTermMenu] = useState(null)
+  const [collapsedIds, setCollapsedIds] = useState([])
   const [markerPos, setMarkerPos] = useState(null)
   const [selectedText, setSelectedText] = useState('')
 
@@ -356,6 +357,10 @@ export default function Home() {
           setOutlineWidth(Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, saved.outlineWidth)))
         }
         if (typeof saved.outlineCollapsed === 'boolean') setOutlineCollapsed(saved.outlineCollapsed)
+        if (Array.isArray(saved.collapsedIds)) {
+          // 只保留仍然存在的节点，避免旧存档里的脏 id 一直累积
+          setCollapsedIds(saved.collapsedIds.filter(id => typeof id === 'string' && findNodeById(saved.outline || [], id)))
+        }
       }
     } catch {}
     setHydrated(true)
@@ -369,12 +374,12 @@ export default function Home() {
         localStorage.setItem(STORAGE_KEY, JSON.stringify({
           version: STORAGE_VERSION,
           outline, openTabs, panes, activePaneId, splitRatio, highlights,
-          outlineWidth, outlineCollapsed,
+          outlineWidth, outlineCollapsed, collapsedIds,
         }))
       } catch {}
     }, 400)
     return () => clearTimeout(timer)
-  }, [hydrated, outline, openTabs, panes, activePaneId, splitRatio, highlights, outlineWidth, outlineCollapsed])
+  }, [hydrated, outline, openTabs, panes, activePaneId, splitRatio, highlights, outlineWidth, outlineCollapsed, collapsedIds])
 
   const menuRef = useRef(null)
   const tabsBarRef = useRef(null)
@@ -444,6 +449,7 @@ export default function Home() {
 
   // ===== 标签 / pane 开关 =====
   function openInPane(nodeId, paneId = activePaneId) {
+    expandAncestors(nodeId)
     setOpenTabs(prev => prev.includes(nodeId) ? prev : [...prev, nodeId])
     setPanes(prev => prev.map(p => p.id === paneId ? { ...p, tabId: nodeId } : p))
     setActivePaneId(paneId)
@@ -704,6 +710,7 @@ export default function Home() {
   }
 
   function actuallyAddChild(parentTabId, term) {
+    setCollapsedIds(prev => prev.filter(id => id !== parentTabId))
     const finalName = `✨ ${generateUniqueName(outline, term)}`
     const newChild = { id: 'n-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), name: finalName, children: [], messages: [] }
     setOutline(prev => {
@@ -712,6 +719,28 @@ export default function Home() {
           n.children && n.children.length > 0 ? { ...n, children: insert(n.children) } : n)
       }
       return insert(prev)
+    })
+  }
+
+  function toggleCollapse(nodeId) {
+    setCollapsedIds(prev => prev.includes(nodeId) ? prev.filter(id => id !== nodeId) : [...prev, nodeId])
+  }
+
+  // 打开某个节点时，把它所有被收起的祖先展开，否则用户看不到当前节点
+  function expandAncestors(nodeId) {
+    setCollapsedIds(prev => {
+      if (prev.length === 0) return prev
+      const ancestors = []
+      function walk(nodes, path) {
+        for (const n of nodes) {
+          if (n.id === nodeId) { ancestors.push(...path); return true }
+          if (n.children && n.children.length > 0 && walk(n.children, [...path, n.id])) return true
+        }
+        return false
+      }
+      walk(outline, [])
+      const next = prev.filter(id => !ancestors.includes(id))
+      return next.length === prev.length ? prev : next
     })
   }
 
@@ -729,6 +758,7 @@ export default function Home() {
       }
       return insert(prev)
     })
+    setCollapsedIds(prev => prev.filter(id => id !== parentId))
     openInPane(newId)
     startRename(newId, name)
   }
@@ -909,6 +939,7 @@ export default function Home() {
             confirmRename={confirmRename} startRename={startRename}
             dragState={dragState} isDragging={isDragging}
             onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDragOver={handleDragOver}
+            collapsedIds={collapsedIds} onToggleCollapse={toggleCollapse}
           />
         </div>
         <div style={{ padding: '12px 8px', borderTop: '1px solid #e5e7eb', display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -1242,8 +1273,10 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
 /* ============================================================
    大纲递归组件
    ============================================================ */
-function OutlineTree({ nodes, activeId, onSelect, onRightClick, renamingId, renameValue, setRenameValue, renameInputRef, confirmRename, startRename, dragState, isDragging, onDragStart, onDragEnd, onDragOver, depth = 0 }) {
+function OutlineTree({ nodes, activeId, onSelect, onRightClick, renamingId, renameValue, setRenameValue, renameInputRef, confirmRename, startRename, dragState, isDragging, onDragStart, onDragEnd, onDragOver, collapsedIds = [], onToggleCollapse, depth = 0 }) {
   return nodes.map(node => {
+    const hasChildren = node.children && node.children.length > 0
+    const isCollapsed = collapsedIds.includes(node.id)
     const isDragOver = dragState?.overId === node.id
     const showBefore = isDragOver && dragState.position === 'before'
     const showAfter = isDragOver && dragState.position === 'after'
@@ -1264,6 +1297,13 @@ function OutlineTree({ nodes, activeId, onSelect, onRightClick, renamingId, rena
             cursor: isDragging ? 'grabbing' : 'pointer', userSelect: 'none'
           }}
           onMouseEnter={e => { if (node.id !== activeId && !isDragging) e.currentTarget.style.backgroundColor = '#f3f4f6' }}>
+          {hasChildren ? (
+            <span data-testid="node-toggle" data-node-id={node.id} data-collapsed={isCollapsed ? 'true' : 'false'}
+              title={isCollapsed ? '展开子节点' : '收起子节点'}
+              onClick={e => { e.stopPropagation(); onToggleCollapse(node.id) }}
+              onMouseDown={e => e.stopPropagation()}
+              style={{ width: '12px', flexShrink: 0, textAlign: 'center', color: '#9ca3af', fontSize: '9px', cursor: 'pointer' }}>{isCollapsed ? '▶' : '▼'}</span>
+          ) : <span style={{ width: '12px', flexShrink: 0 }} />}
           <span style={{ color: '#9ca3af', fontSize: '12px' }}>{depth === 0 ? '📚' : '├─'}</span>
           {renamingId === node.id ? (
             <input ref={renameInputRef} value={renameValue} onChange={e => setRenameValue(e.target.value)}
@@ -1272,11 +1312,12 @@ function OutlineTree({ nodes, activeId, onSelect, onRightClick, renamingId, rena
           ) : <span>{plainName(node.name)}</span>}
         </div>
         {showAfter && <div style={{ height: 2, backgroundColor: '#2563eb', marginLeft: depth * 16 + 8 }} />}
-        {node.children && node.children.length > 0 && (
+        {hasChildren && !isCollapsed && (
           <OutlineTree nodes={node.children} activeId={activeId} onSelect={onSelect} onRightClick={onRightClick}
             renamingId={renamingId} renameValue={renameValue} setRenameValue={setRenameValue} renameInputRef={renameInputRef}
             confirmRename={confirmRename} startRename={startRename} dragState={dragState} isDragging={isDragging}
-            onDragStart={onDragStart} onDragEnd={onDragEnd} onDragOver={onDragOver} depth={depth + 1} />
+            onDragStart={onDragStart} onDragEnd={onDragEnd} onDragOver={onDragOver}
+            collapsedIds={collapsedIds} onToggleCollapse={onToggleCollapse} depth={depth + 1} />
         )}
       </div>
     )
