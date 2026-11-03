@@ -244,3 +244,64 @@ test('存档：清除本地数据后回到初始示例', async ({ page }) => {
   await expect(page.getByTestId('outline-node')).toHaveCount(5)
   expect(await page.evaluate(k => localStorage.getItem(k), STORAGE_KEY)).toBeNull()
 })
+
+// ---------------------------------------------------------------- 侧边栏折叠与调宽
+
+test('侧边栏：可以折叠成细栏再展开', async ({ page }) => {
+  await seed(page)
+  await page.goto('/')
+  await expect(page.getByTestId('outline-node')).toHaveCount(5)
+
+  await page.getByTestId('sidebar-collapse').click()
+  await expect(page.getByTestId('outline-rail')).toBeVisible()
+  await expect(page.getByTestId('outline-node')).toHaveCount(0)
+  // 宽度有 0.18s 过渡动画，等它稳定到细栏宽度
+  await expect.poll(async () => (await page.getByTestId('outline').boundingBox()).width).toBeLessThan(40)
+
+  await page.getByTestId('sidebar-expand').click()
+  await expect(page.getByTestId('outline-node')).toHaveCount(5)
+  await expect.poll(async () => Math.round((await page.getByTestId('outline').boundingBox()).width)).toBe(280)
+})
+
+test('侧边栏：拖拽可调整宽度，双击复位', async ({ page }) => {
+  await seed(page)
+  await page.goto('/')
+
+  const before = await page.getByTestId('outline').boundingBox()
+  const handle = await page.getByTestId('sidebar-resizer').boundingBox()
+
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + 200)
+  await page.mouse.down()
+  await page.mouse.move(handle.x + handle.width / 2 + 120, handle.y + 200, { steps: 8 })
+  await page.mouse.up()
+
+  const grown = await page.getByTestId('outline').boundingBox()
+  expect(grown.width).toBeGreaterThan(before.width + 100)
+  expect(grown.width).toBeLessThanOrEqual(560)
+
+  await page.getByTestId('sidebar-resizer').dblclick()
+  await page.waitForTimeout(300)
+  expect((await page.getByTestId('outline').boundingBox()).width).toBeCloseTo(280, 0)
+})
+
+test('侧边栏：宽度与折叠状态刷新后保持', async ({ page }) => {
+  await seed(page)
+  await page.goto('/')
+
+  const handle = await page.getByTestId('sidebar-resizer').boundingBox()
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + 200)
+  await page.mouse.down()
+  await page.mouse.move(handle.x + handle.width / 2 + 90, handle.y + 200, { steps: 6 })
+  await page.mouse.up()
+  const resized = (await page.getByTestId('outline').boundingBox()).width
+
+  await page.waitForTimeout(700)
+  await page.reload()
+  await page.waitForTimeout(300)
+  expect((await page.getByTestId('outline').boundingBox()).width).toBeCloseTo(resized, 0)
+
+  await page.getByTestId('sidebar-collapse').click()
+  await page.waitForTimeout(700)
+  await page.reload()
+  await expect(page.getByTestId('outline-rail')).toBeVisible()
+})

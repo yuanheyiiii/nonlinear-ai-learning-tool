@@ -8,10 +8,17 @@ import remarkGfm from 'remark-gfm'
 const STORAGE_KEY = 'nonlinear-outline-v1'
 const STORAGE_VERSION = 1
 
+// 侧边栏宽度约束：太窄放不下树形缩进，太宽会把对话区挤没
+const SIDEBAR_DEFAULT = 280
+const SIDEBAR_MIN = 200
+const SIDEBAR_MAX = 560
+const SIDEBAR_COLLAPSED = 32
+
 /* ============================================================
    全局样式（Markdown 渲染 + 划词高亮）
    ============================================================ */
 const GLOBAL_CSS = `
+.sidebar-resizer:hover{background-color:#dbeafe !important}
 .markdown-body{font-size:13px;line-height:1.75;color:#1f2937;word-break:break-word}
 .markdown-body>*:first-child{margin-top:0}
 .markdown-body>*:last-child{margin-bottom:0}
@@ -298,6 +305,11 @@ export default function Home() {
   const [activePaneId, setActivePaneId] = useState('pane-1')
   const [splitRatio, setSplitRatio] = useState(50)
 
+  // ===== 大纲侧边栏：宽度可拖拽、可折叠 =====
+  const [outlineWidth, setOutlineWidth] = useState(SIDEBAR_DEFAULT)
+  const [outlineCollapsed, setOutlineCollapsed] = useState(false)
+  const [resizingSidebar, setResizingSidebar] = useState(false)
+
   // ===== 划词标记 =====
   const [highlights, setHighlights] = useState([])
   const [markerPos, setMarkerPos] = useState(null)
@@ -339,6 +351,10 @@ export default function Home() {
 
         if (typeof saved.splitRatio === 'number') setSplitRatio(saved.splitRatio)
         if (Array.isArray(saved.highlights)) setHighlights(saved.highlights)
+        if (typeof saved.outlineWidth === 'number') {
+          setOutlineWidth(Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, saved.outlineWidth)))
+        }
+        if (typeof saved.outlineCollapsed === 'boolean') setOutlineCollapsed(saved.outlineCollapsed)
       }
     } catch {}
     setHydrated(true)
@@ -352,11 +368,12 @@ export default function Home() {
         localStorage.setItem(STORAGE_KEY, JSON.stringify({
           version: STORAGE_VERSION,
           outline, openTabs, panes, activePaneId, splitRatio, highlights,
+          outlineWidth, outlineCollapsed,
         }))
       } catch {}
     }, 400)
     return () => clearTimeout(timer)
-  }, [hydrated, outline, openTabs, panes, activePaneId, splitRatio, highlights])
+  }, [hydrated, outline, openTabs, panes, activePaneId, splitRatio, highlights, outlineWidth, outlineCollapsed])
 
   const menuRef = useRef(null)
   const tabsBarRef = useRef(null)
@@ -575,6 +592,31 @@ export default function Home() {
     document.addEventListener('mouseup', onUp)
     return () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp) }
   }, [draggingDivider])
+
+  // ===== 侧边栏宽度拖拽 =====
+  useEffect(() => {
+    if (!resizingSidebar) return
+    function onMove(e) {
+      setOutlineWidth(clampSidebarWidth(e.clientX))
+    }
+    function onUp() { setResizingSidebar(false) }
+    document.addEventListener('mousemove', onMove)
+    document.addEventListener('mouseup', onUp)
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    return () => {
+      document.removeEventListener('mousemove', onMove)
+      document.removeEventListener('mouseup', onUp)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+    }
+  }, [resizingSidebar])
+
+  // 窗口变窄时不要让大纲吃掉半屏以上
+  function clampSidebarWidth(w) {
+    const max = Math.min(SIDEBAR_MAX, Math.round(window.innerWidth * 0.5))
+    return Math.max(SIDEBAR_MIN, Math.min(max, w))
+  }
 
   // ===== 划词标记 =====
   function handleMouseUp(e) {
@@ -803,9 +845,27 @@ export default function Home() {
       <style dangerouslySetInnerHTML={{ __html: GLOBAL_CSS }} />
 
       {/* ===== 左侧大纲 ===== */}
-      <aside data-testid="outline" style={{ width: '280px', backgroundColor: 'white', borderRight: '1px solid #e5e7eb', display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
+      <aside data-testid="outline" data-collapsed={outlineCollapsed ? 'true' : 'false'} style={{
+        width: outlineCollapsed ? SIDEBAR_COLLAPSED : outlineWidth,
+        backgroundColor: 'white',
+        borderRight: '1px solid #e5e7eb',
+        display: 'flex', flexDirection: 'column', flexShrink: 0, overflow: 'hidden',
+        transition: resizingSidebar ? 'none' : 'width 0.18s ease',
+      }}>
+        {outlineCollapsed ? (
+          <div data-testid="outline-rail" style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', paddingTop: '10px', gap: '10px' }}>
+            <button data-testid="sidebar-expand" onClick={() => setOutlineCollapsed(false)} title="展开大纲"
+              style={{ width: '22px', height: '22px', padding: 0, border: '1px solid #e5e7eb', borderRadius: '6px', backgroundColor: 'white', color: '#6b7280', fontSize: '12px', lineHeight: 1, cursor: 'pointer' }}>»</button>
+            <div style={{ writingMode: 'vertical-rl', fontSize: '11px', color: '#9ca3af', letterSpacing: '0.18em', userSelect: 'none' }}>学习大纲</div>
+          </div>
+        ) : (
+        <>
         <div style={{ padding: '16px 8px', overflowY: 'auto', flex: 1 }}>
-          <h2 style={{ fontSize: '12px', fontWeight: 'bold', color: '#6b7280', marginBottom: '12px', letterSpacing: '0.05em', paddingLeft: '8px' }}>学习大纲</h2>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', paddingLeft: '8px' }}>
+            <h2 style={{ fontSize: '12px', fontWeight: 'bold', color: '#6b7280', margin: 0, letterSpacing: '0.05em' }}>学习大纲</h2>
+            <button data-testid="sidebar-collapse" onClick={() => setOutlineCollapsed(true)} title="折叠大纲"
+              style={{ width: '22px', height: '22px', padding: 0, border: '1px solid #e5e7eb', borderRadius: '6px', backgroundColor: 'white', color: '#6b7280', fontSize: '12px', lineHeight: 1, cursor: 'pointer' }}>«</button>
+          </div>
           <OutlineTree
             nodes={outline} activeId={panes.find(p => p.id === activePaneId)?.tabId}
             onSelect={(nid) => openInPane(nid)}
@@ -831,10 +891,22 @@ export default function Home() {
             🕸️ 生成知识图谱
           </button>
         </div>
+        </>
+        )}
       </aside>
 
+      {/* 大纲宽度拖拽条：双击复位 */}
+      {!outlineCollapsed && (
+        <div data-testid="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整大纲宽度"
+          title="拖拽调整宽度，双击复位"
+          onMouseDown={e => { e.preventDefault(); setResizingSidebar(true) }}
+          onDoubleClick={() => setOutlineWidth(SIDEBAR_DEFAULT)}
+          style={{ width: '5px', flexShrink: 0, cursor: 'col-resize', zIndex: 10, backgroundColor: resizingSidebar ? '#2563eb' : 'transparent' }}
+          className="sidebar-resizer" />
+      )}
+
       {/* ===== 右侧主区域 ===== */}
-      <main style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <main style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         <div ref={tabsBarRef} style={{ display: 'flex', backgroundColor: '#f3f4f6', borderBottom: '1px solid #e5e7eb', padding: '8px 8px 0 8px', gap: '4px', overflowX: 'auto', flexShrink: 0 }}>
           {openTabs.map(tabId => {
             const name = plainName(findNodeName(outline, tabId))
@@ -1120,7 +1192,8 @@ function OutlineTree({ nodes, activeId, onSelect, onRightClick, renamingId, rena
         {showBefore && <div style={{ height: 2, backgroundColor: '#2563eb', marginLeft: depth * 16 + 8 }} />}
         <div data-testid="outline-node" data-node-name={plainName(node.name)} data-node-id={node.id} onClick={() => { if (!isDragging) onSelect(node.id) }}
           onContextMenu={e => onRightClick(e, node.id)}
-          onMouseDown={e => onDragStart(e, node.id)} onMouseUp={onDragEnd} onMouseLeave={onDragEnd} onMouseMove={e => onDragOver(e, node.id)}
+          onMouseDown={e => onDragStart(e, node.id)} onMouseUp={onDragEnd} onMouseMove={e => onDragOver(e, node.id)}
+          onMouseLeave={e => { onDragEnd(); if (node.id !== activeId && !isDragging) e.currentTarget.style.backgroundColor = 'transparent' }}
           style={{
             display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 8px', marginLeft: depth * 16, borderRadius: '6px', fontSize: '14px',
             color: node.id === activeId ? '#1d4ed8' : '#374151',
@@ -1129,8 +1202,7 @@ function OutlineTree({ nodes, activeId, onSelect, onRightClick, renamingId, rena
             opacity: dragState?.dragId === node.id ? 0.4 : 1,
             cursor: isDragging ? 'grabbing' : 'pointer', userSelect: 'none'
           }}
-          onMouseEnter={e => { if (node.id !== activeId && !isDragging) e.target.style.backgroundColor = '#f3f4f6' }}
-          onMouseLeave={e => { if (node.id !== activeId && !isDragging) e.target.style.backgroundColor = 'transparent' }}>
+          onMouseEnter={e => { if (node.id !== activeId && !isDragging) e.currentTarget.style.backgroundColor = '#f3f4f6' }}>
           <span style={{ color: '#9ca3af', fontSize: '12px' }}>{depth === 0 ? '📚' : '├─'}</span>
           {renamingId === node.id ? (
             <input ref={renameInputRef} value={renameValue} onChange={e => setRenameValue(e.target.value)}
