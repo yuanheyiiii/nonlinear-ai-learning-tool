@@ -14,7 +14,8 @@ export default defineConfig({
   reporter: [['list']],
   use: {
     baseURL: `http://127.0.0.1:${PORT}`,
-    channel: 'chrome',          // 直接用本机 Chrome，免下载 Playwright 浏览器
+    // 本地直接用本机 Chrome，免下载浏览器；CI 里用 Playwright 自带的 chromium
+    channel: process.env.CI ? undefined : 'chrome',
     headless: true,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',

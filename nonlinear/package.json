@@ -7,9 +7,11 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "playwright test",
+    "test": "node scripts/check-features.mjs && playwright test",
     "test:headed": "playwright test --headed",
-    "test:ui": "playwright test --ui"
+    "test:ui": "playwright test --ui",
+    "test:only": "playwright test",
+    "test:features": "node scripts/check-features.mjs"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.3",

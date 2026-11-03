@@ -78,7 +78,7 @@ function freshTermState() {
 
 // ---------------------------------------------------------------- 基础渲染
 
-test('首屏：渲染示例大纲，无 Key 时自动弹出设置窗', async ({ page }) => {
+test('首屏：渲染示例大纲，无 Key 时自动弹出设置窗', { tag: ['@F-01', '@F-05'] }, async ({ page }) => {
   await page.goto('/')
   await expect(page.getByTestId('settings-modal')).toBeVisible()
   await expect(page.getByTestId('outline-node')).toHaveCount(5)
@@ -86,7 +86,7 @@ test('首屏：渲染示例大纲，无 Key 时自动弹出设置窗', async ({ 
   await expect(page.getByTestId('outline')).toContainText('神经网络基础')
 })
 
-test('设置 Key：保存后写入 localStorage 并显示已配置', async ({ page }) => {
+test('设置 Key：保存后写入 localStorage 并显示已配置', { tag: ['@F-02'] }, async ({ page }) => {
   await page.goto('/')
   await page.getByTestId('key-input').fill('sk-abc123')
   await page.getByTestId('save-key').click()
@@ -96,7 +96,7 @@ test('设置 Key：保存后写入 localStorage 并显示已配置', async ({ pa
   expect(await page.evaluate(k => localStorage.getItem(k), KEY_STORAGE)).toBe('sk-abc123')
 })
 
-test('大纲点选：点击节点会新增标签页并切换对话区', async ({ page }) => {
+test('大纲点选：点击节点会新增标签页并切换对话区', { tag: ['@F-06'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
 
@@ -110,7 +110,7 @@ test('大纲点选：点击节点会新增标签页并切换对话区', async ({
 
 // ---------------------------------------------------------------- 对话与流式
 
-test('发送消息：流式渲染回答，并把上下文按 OpenAI 格式提交', async ({ page }) => {
+test('发送消息：流式渲染回答，并把上下文按 OpenAI 格式提交', { tag: ['@F-22'] }, async ({ page }) => {
   await seed(page)
   const requests = await mockChat(page)
   await page.goto('/')
@@ -133,7 +133,7 @@ test('发送消息：流式渲染回答，并把上下文按 OpenAI 格式提交
 
 // ---------------------------------------------------------------- 持久化
 
-test('持久化：刷新后大纲、对话、标签都还在', async ({ page }) => {
+test('持久化：刷新后大纲、对话、标签都还在', { tag: ['@F-25'] }, async ({ page }) => {
   await seed(page)
   await mockChat(page, ['持久化', '已验证。'])
   await page.goto('/')
@@ -152,7 +152,7 @@ test('持久化：刷新后大纲、对话、标签都还在', async ({ page }) 
   await expect(page.getByTestId('pane')).toContainText('高斯过程')
 })
 
-test('持久化：存档版本不匹配时回退到示例数据，而不是白屏', async ({ page }) => {
+test('持久化：存档版本不匹配时回退到示例数据，而不是白屏', { tag: ['@F-26'] }, async ({ page }) => {
   await seed(page, {
     state: { version: 999, outline: [{ id: 'z', name: '过期节点', children: [], messages: [] }] },
   })
@@ -164,7 +164,7 @@ test('持久化：存档版本不匹配时回退到示例数据，而不是白�
 
 // ---------------------------------------------------------------- 分支与查重
 
-test('查重：点击已存在的词会弹窗，选择跳转到已有节点', async ({ page }) => {
+test('查重：点击已存在的词会弹窗，选择跳转到已有节点', { tag: ['@F-10'] }, async ({ page }) => {
   await seed(page, { state: dupState() })
   await page.goto('/')
 
@@ -178,7 +178,7 @@ test('查重：点击已存在的词会弹窗，选择跳转到已有节点', as
   await expect(page.getByTestId('messages')).toContainText('已有节点的内容。')
 })
 
-test('查重：选择新建副本会生成「（1）」节点且不覆盖原节点', async ({ page }) => {
+test('查重：选择新建副本会生成「（1）」节点且不覆盖原节点', { tag: ['@F-11'] }, async ({ page }) => {
   await seed(page, { state: dupState() })
   await page.goto('/')
 
@@ -190,7 +190,7 @@ test('查重：选择新建副本会生成「（1）」节点且不覆盖原节�
   await expect(node(page, '贝叶斯优化')).toHaveCount(1)
 })
 
-test('分支：点击新词直接在大纲生成子节点，不弹查重窗', async ({ page }) => {
+test('分支：点击新词直接在大纲生成子节点，不弹查重窗', { tag: ['@F-12'] }, async ({ page }) => {
   await seed(page, { state: freshTermState() })
   await page.goto('/')
 
@@ -202,7 +202,7 @@ test('分支：点击新词直接在大纲生成子节点，不弹查重窗', as
 
 // ---------------------------------------------------------------- 大纲编辑
 
-test('大纲：右键菜单可以删除节点', async ({ page }) => {
+test('大纲：右键菜单可以删除节点', { tag: ['@F-08'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
 
@@ -214,7 +214,7 @@ test('大纲：右键菜单可以删除节点', async ({ page }) => {
   await expect(page.getByTestId('outline')).not.toContainText('采集函数')
 })
 
-test('大纲：右键菜单可以重命名节点', async ({ page }) => {
+test('大纲：右键菜单可以重命名节点', { tag: ['@F-07'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
 
@@ -231,7 +231,7 @@ test('大纲：右键菜单可以重命名节点', async ({ page }) => {
 
 // ---------------------------------------------------------------- 存档管理
 
-test('存档：清除本地数据后回到初始示例', async ({ page }) => {
+test('存档：清除本地数据后回到初始示例', { tag: ['@F-04'] }, async ({ page }) => {
   await seed(page, { state: dupState() })
   await page.goto('/')
 
@@ -247,7 +247,7 @@ test('存档：清除本地数据后回到初始示例', async ({ page }) => {
 
 // ---------------------------------------------------------------- 侧边栏折叠与调宽
 
-test('侧边栏：可以折叠成细栏再展开', async ({ page }) => {
+test('侧边栏：可以折叠成细栏再展开', { tag: ['@F-13'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
   await expect(page.getByTestId('outline-node')).toHaveCount(5)
@@ -263,7 +263,7 @@ test('侧边栏：可以折叠成细栏再展开', async ({ page }) => {
   await expect.poll(async () => Math.round((await page.getByTestId('outline').boundingBox()).width)).toBe(280)
 })
 
-test('侧边栏：拖拽可调整宽度，双击复位', async ({ page }) => {
+test('侧边栏：拖拽可调整宽度，双击复位', { tag: ['@F-14'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
 
@@ -284,7 +284,7 @@ test('侧边栏：拖拽可调整宽度，双击复位', async ({ page }) => {
   expect((await page.getByTestId('outline').boundingBox()).width).toBeCloseTo(280, 0)
 })
 
-test('侧边栏：宽度与折叠状态刷新后保持', async ({ page }) => {
+test('侧边栏：宽度与折叠状态刷新后保持', { tag: ['@F-15'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
 
@@ -304,4 +304,263 @@ test('侧边栏：宽度与折叠状态刷新后保持', async ({ page }) => {
   await page.waitForTimeout(700)
   await page.reload()
   await expect(page.getByTestId('outline-rail')).toBeVisible()
+})
+
+// ---------------------------------------------------------------- 密钥：连接测试
+
+test('密钥：测试连接可反馈成功与失败', { tag: ['@F-03'] }, async ({ page }) => {
+  await page.goto('/')
+  let mode = 'ok'
+  await page.route('**/api/chat', route => {
+    if (mode === 'ok') {
+      return route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: `data: ${JSON.stringify({ choices: [{ delta: { content: '连接成功' } }] })}\n\ndata: [DONE]\n\n`,
+      })
+    }
+    return route.fulfill({
+      status: 500,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ error: 'invalid key' }),
+    })
+  })
+
+  await page.getByTestId('key-input').fill('sk-bad-or-good')
+  await page.getByTestId('test-key').click()
+  await expect(page.getByTestId('key-test-result')).toContainText('连接成功')
+
+  mode = 'fail'
+  await page.getByTestId('test-key').click()
+  await expect(page.getByTestId('key-test-result')).toContainText('连接失败')
+})
+
+// ---------------------------------------------------------------- 大纲：长按拖拽
+
+test('大纲：长按拖拽把节点改为子节点', { tag: ['@F-09'] }, async ({ page }) => {
+  await seed(page)
+  await page.goto('/')
+
+  const src = await node(page, '采集函数').boundingBox()
+  const target = await node(page, '神经网络基础').boundingBox()
+
+  // 按住 500ms 以上进入拖拽模式，再拖到目标节点的中间区域（成为子节点）
+  await page.mouse.move(src.x + 40, src.y + src.height / 2)
+  await page.mouse.down()
+  await page.waitForTimeout(700)
+  await page.mouse.move(target.x + 40, target.y + target.height / 2, { steps: 12 })
+  await page.mouse.up()
+
+  await expect.poll(async () =>
+    page.getByTestId('outline-node').evaluateAll(els => els.map(e => e.getAttribute('data-node-name')))
+  ).toEqual(['贝叶斯优化', '高斯过程', '代理函数', '神经网络基础', '采集函数'])
+})
+
+// ---------------------------------------------------------------- 标签
+
+test('标签：点 × 关闭标签且不会自动重开', { tag: ['@F-16'] }, async ({ page }) => {
+  await seed(page)
+  await page.goto('/')
+  await expect(page.getByTestId('tab')).toHaveCount(2)
+
+  await page.locator('[data-testid="tab"][data-tab-name="贝叶斯优化"] [data-testid="tab-close"]').click()
+
+  await expect(page.getByTestId('tab')).toHaveCount(1)
+  await expect(page.locator('[data-testid="tab"][data-tab-name="贝叶斯优化"]')).toHaveCount(0)
+  await page.waitForTimeout(500)
+  await expect(page.getByTestId('tab')).toHaveCount(1)
+})
+
+test('标签：拖拽可调整顺序', { tag: ['@F-17'] }, async ({ page }) => {
+  await seed(page)
+  await page.goto('/')
+
+  const second = await page.locator('[data-testid="tab"][data-tab-name="高斯过程"]').boundingBox()
+  const first = await page.locator('[data-testid="tab"][data-tab-name="贝叶斯优化"]').boundingBox()
+
+  await page.mouse.move(second.x + second.width / 2, second.y + second.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(first.x + 2, first.y + first.height / 2, { steps: 12 })
+  await page.mouse.up()
+
+  await expect.poll(async () =>
+    page.getByTestId('tab').evaluateAll(els => els.map(e => e.getAttribute('data-tab-name')))
+  ).toEqual(['高斯过程', '贝叶斯优化'])
+})
+
+// ---------------------------------------------------------------- 分屏
+
+async function splitByDrag(page, tabName) {
+  const tab = await page.locator(`[data-testid="tab"][data-tab-name="${tabName}"]`).boundingBox()
+  await page.mouse.move(tab.x + tab.width / 2, tab.y + tab.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(tab.x + tab.width / 2 + 4, tab.y + tab.height / 2 + 80, { steps: 12 })
+  await page.mouse.up()
+  await expect(page.getByTestId('pane')).toHaveCount(2)
+}
+
+test('分屏：标签下拖开分屏，并可关闭分屏', { tag: ['@F-18', '@F-19'] }, async ({ page }) => {
+  await seed(page)
+  await page.goto('/')
+
+  await splitByDrag(page, '贝叶斯优化')
+  await expect(page.getByTestId('pane-title').first()).toContainText('贝叶斯优化')
+  await expect(page.getByTestId('pane-title').last()).toContainText('高斯过程')
+
+  await page.getByTestId('pane-close').first().click()
+  await expect(page.getByTestId('pane')).toHaveCount(1)
+  await expect(page.getByTestId('pane-title')).toHaveCount(1)
+})
+
+test('分屏：拖拽分隔条调整左右比例', { tag: ['@F-20'] }, async ({ page }) => {
+  await seed(page)
+  await page.goto('/')
+  await splitByDrag(page, '贝叶斯优化')
+
+  const before = (await page.getByTestId('pane').first().boundingBox()).width
+  const divider = await page.getByTestId('split-divider').boundingBox()
+
+  await page.mouse.move(divider.x + 2, divider.y + divider.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(divider.x + 2 + 100, divider.y + divider.height / 2, { steps: 10 })
+  await page.mouse.up()
+
+  const after = (await page.getByTestId('pane').first().boundingBox()).width
+  expect(after).toBeGreaterThan(before + 60)
+})
+
+test('分屏：拖拽标题栏交换左右内容', { tag: ['@F-21'] }, async ({ page }) => {
+  await seed(page)
+  await page.goto('/')
+  await splitByDrag(page, '贝叶斯优化')
+  await expect(page.getByTestId('pane-title').first()).toContainText('贝叶斯优化')
+
+  const handle = await page.getByTestId('pane-handle').last().boundingBox()
+  const container = await page.getByTestId('pane').first().boundingBox()
+
+  await page.mouse.move(handle.x + 40, handle.y + handle.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(container.x + 60, handle.y + handle.height / 2, { steps: 12 })
+  await page.mouse.up()
+
+  await expect(page.getByTestId('pane-title').first()).toContainText('高斯过程')
+})
+
+// ---------------------------------------------------------------- 输入与错误
+
+test('输入：空内容不发送，回车发送，生成中禁用', { tag: ['@F-23'] }, async ({ page }) => {
+  await seed(page)
+  let calls = 0
+  await page.route('**/api/chat', async route => {
+    calls += 1
+    await new Promise(r => setTimeout(r, 500))
+    await route.fulfill({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: `data: ${JSON.stringify({ choices: [{ delta: { content: '收到' } }] })}\n\ndata: [DONE]\n\n`,
+    })
+  })
+  await page.goto('/')
+
+  const before = await page.getByTestId('msg-user').count()
+  await page.getByTestId('send').click()
+  await page.waitForTimeout(200)
+  expect(calls).toBe(0)
+  expect(await page.getByTestId('msg-user').count()).toBe(before)
+
+  await page.getByTestId('chat-input').fill('回车发送测试')
+  await page.getByTestId('chat-input').press('Enter')
+
+  await expect(page.getByTestId('send')).toBeDisabled()
+  await expect(page.getByTestId('chat-input')).toBeDisabled()
+  await expect(page.getByTestId('send')).toContainText('生成中')
+
+  await expect(page.getByTestId('msg-ai').last()).toContainText('收到')
+  await expect(page.getByTestId('send')).toBeEnabled()
+  await expect(page.getByTestId('send')).toContainText('发送')
+})
+
+test('请求失败：显示错误气泡', { tag: ['@F-24'] }, async ({ page }) => {
+  await seed(page)
+  await page.route('**/api/chat', route => route.fulfill({
+    status: 500,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ error: 'mock 配额不足' }),
+  }))
+  await page.goto('/')
+
+  await page.getByTestId('chat-input').fill('这次会失败')
+  await page.getByTestId('send').click()
+
+  await expect(page.getByTestId('msg-ai').last()).toContainText('❌ 请求失败：mock 配额不足')
+})
+
+// ---------------------------------------------------------------- 划词标记
+
+async function selectInAnswer(page, needle) {
+  await page.evaluate((text) => {
+    const host = document.querySelector('[data-testid="msg-ai"]')
+    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT)
+    let node
+    while ((node = walker.nextNode())) {
+      const idx = node.textContent.indexOf(text)
+      if (idx === -1) continue
+      const range = document.createRange()
+      range.setStart(node, idx)
+      range.setEnd(node, idx + text.length)
+      const sel = window.getSelection()
+      sel.removeAllRanges()
+      sel.addRange(range)
+      host.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+      return
+    }
+    throw new Error(`回答里找不到「${text}」`)
+  }, needle)
+}
+
+test('划词：选中文字出现标记按钮并高亮该词', { tag: ['@F-27'] }, async ({ page }) => {
+  await seed(page)
+  await page.goto('/')
+
+  await selectInAnswer(page, 'Markdown')
+  await expect(page.getByTestId('marker-btn')).toBeVisible()
+  await page.getByTestId('marker-btn').click()
+
+  await expect(page.getByTestId('marker-btn')).toBeHidden()
+  await expect(page.locator('.hl-term', { hasText: 'Markdown' })).toHaveCount(1)
+})
+
+test('划词：同一个词重复标记只保留一次', { tag: ['@F-28'] }, async ({ page }) => {
+  await seed(page)
+  await page.goto('/')
+
+  await selectInAnswer(page, 'Markdown')
+  await page.getByTestId('marker-btn').click()
+  await expect(page.locator('.hl-term')).toHaveCount(1)
+
+  await selectInAnswer(page, 'Markdown')
+  await page.getByTestId('marker-btn').click()
+  await page.waitForTimeout(600)
+
+  await expect(page.locator('.hl-term')).toHaveCount(1)
+  const saved = await page.evaluate(k => JSON.parse(localStorage.getItem(k)).highlights, STORAGE_KEY)
+  expect(saved).toHaveLength(1)
+})
+
+// ---------------------------------------------------------------- 知识图谱
+
+test('知识图谱：弹窗流式展示生成结果', { tag: ['@F-29'] }, async ({ page }) => {
+  await seed(page)
+  await page.route('**/api/chat', route => route.fulfill({
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' },
+    body: `data: ${JSON.stringify({ choices: [{ delta: { content: '## 主题\n\n- **高斯过程** 属于贝叶斯优化。' } }] })}\n\ndata: [DONE]\n\n`,
+  }))
+  await page.goto('/')
+
+  await page.getByTestId('generate-graph').click()
+
+  await expect(page.getByTestId('graph-modal')).toBeVisible()
+  await expect(page.getByTestId('graph-modal')).toContainText('主题')
+  await expect(page.getByTestId('graph-modal')).toContainText('高斯过程')
 })

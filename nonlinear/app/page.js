@@ -886,7 +886,7 @@ export default function Home() {
           }}>
             {apiKey ? '✅ API 已配置' : '⚙️ 设置 API Key'}
           </button>
-          <button onClick={generateGraph} style={{ width: '100%', padding: '10px 16px', backgroundColor: '#7c3aed', color: 'white', border: 'none', borderRadius: '8px', fontSize: '14px', fontWeight: '500', cursor: 'pointer' }}
+          <button data-testid="generate-graph" onClick={generateGraph} style={{ width: '100%', padding: '10px 16px', backgroundColor: '#7c3aed', color: 'white', border: 'none', borderRadius: '8px', fontSize: '14px', fontWeight: '500', cursor: 'pointer' }}
             onMouseEnter={e => e.target.style.backgroundColor = '#6d28d9'} onMouseLeave={e => e.target.style.backgroundColor = '#7c3aed'}>
             🕸️ 生成知识图谱
           </button>
@@ -923,7 +923,7 @@ export default function Home() {
                 marginTop: isActive ? '0' : '4px', opacity: isDraggingThis ? 0.6 : 1, userSelect: 'none'
               }}>
                 <span>{name}</span>
-                <span onClick={(e) => closeTab(tabId, e)} style={{ fontSize: '14px', color: '#9ca3af', padding: '0 2px', borderRadius: '4px' }}
+                <span data-testid="tab-close" onClick={(e) => closeTab(tabId, e)} onMouseDown={e => e.stopPropagation()} style={{ fontSize: '14px', color: '#9ca3af', padding: '0 2px', borderRadius: '4px' }}
                   onMouseEnter={e => e.target.style.backgroundColor = '#fee2e2'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>×</span>
               </div>
             )
@@ -953,7 +953,7 @@ export default function Home() {
           ))}
 
           {panes.length === 2 && (
-            <div onMouseDown={handleDividerDown} style={{ width: 4, cursor: 'col-resize', backgroundColor: draggingDivider ? '#2563eb' : '#e5e7eb', flexShrink: 0 }} />
+            <div data-testid="split-divider" onMouseDown={handleDividerDown} style={{ width: 4, cursor: 'col-resize', backgroundColor: draggingDivider ? '#2563eb' : '#e5e7eb', flexShrink: 0 }} />
           )}
 
           {tabDrag?.mode === 'split' && (
@@ -971,7 +971,7 @@ export default function Home() {
 
       {/* 划词「标记」按钮 */}
       {markerPos && (
-        <button className="marker-btn" onClick={markText} style={{ position: 'fixed', left: markerPos.x, top: markerPos.y, transform: 'translate(-50%, -100%)', backgroundColor: '#7c3aed', color: 'white', border: 'none', borderRadius: '8px', padding: '6px 12px', fontSize: '12px', fontWeight: '600', cursor: 'pointer', boxShadow: '0 2px 8px rgba(124,58,237,0.4)', zIndex: 999 }}>
+        <button className="marker-btn" data-testid="marker-btn" onClick={markText} style={{ position: 'fixed', left: markerPos.x, top: markerPos.y, transform: 'translate(-50%, -100%)', backgroundColor: '#7c3aed', color: 'white', border: 'none', borderRadius: '8px', padding: '6px 12px', fontSize: '12px', fontWeight: '600', cursor: 'pointer', boxShadow: '0 2px 8px rgba(124,58,237,0.4)', zIndex: 999 }}>
           🏷️ 标记
         </button>
       )}
@@ -1003,14 +1003,14 @@ export default function Home() {
             <div style={{ fontSize: '11px', color: '#9ca3af', marginBottom: '16px', lineHeight: '1.6' }}>
               还没有 Key？访问 <b>platform.deepseek.com</b> → 注册 → 左侧「API Keys」→ 创建 → 复制粘贴到这里。<br />💰 费用极低，充 5 元可用很久。
             </div>
-            {testStatus === 'ok' && <div style={{ padding: '8px 12px', backgroundColor: '#ecfdf5', color: '#059669', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>✅ 连接成功！API Key 有效</div>}
-            {testStatus === 'fail' && <div style={{ padding: '8px 12px', backgroundColor: '#fef2f2', color: '#dc2626', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>❌ 连接失败，请检查 Key 是否正确、余额是否充足</div>}
-            {testStatus === 'testing' && <div style={{ padding: '8px 12px', backgroundColor: '#eff6ff', color: '#1d4ed8', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>⏳ 正在测试连接...</div>}
+            {testStatus === 'ok' && <div data-testid="key-test-result" style={{ padding: '8px 12px', backgroundColor: '#ecfdf5', color: '#059669', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>✅ 连接成功！API Key 有效</div>}
+            {testStatus === 'fail' && <div data-testid="key-test-result" style={{ padding: '8px 12px', backgroundColor: '#fef2f2', color: '#dc2626', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>❌ 连接失败，请检查 Key 是否正确、余额是否充足</div>}
+            {testStatus === 'testing' && <div data-testid="key-test-result" style={{ padding: '8px 12px', backgroundColor: '#eff6ff', color: '#1d4ed8', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>⏳ 正在测试连接...</div>}
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', alignItems: 'center' }}>
               <span data-testid="clear-storage" onClick={clearLocalData} style={{ marginRight: 'auto', fontSize: '12px', color: '#9ca3af', cursor: 'pointer', textDecoration: 'underline' }}>
                 清除本地存档
               </span>
-              <button onClick={testKey} disabled={testStatus === 'testing'}
+              <button data-testid="test-key" onClick={testKey} disabled={testStatus === 'testing'}
                 style={{ padding: '9px 16px', borderRadius: '8px', border: '1px solid #d1d5db', backgroundColor: 'white', color: '#374151', fontSize: '13px', cursor: 'pointer' }}>测试连接</button>
               <button data-testid="save-key" onClick={saveKey}
                 style={{ padding: '9px 20px', borderRadius: '8px', border: 'none', backgroundColor: '#2563eb', color: 'white', fontSize: '13px', fontWeight: '500', cursor: 'pointer' }}>保存</button>
@@ -1043,7 +1043,7 @@ export default function Home() {
 
       {/* 知识图谱弹窗（流式） */}
       {graph.open && (
-        <div onClick={() => setGraph(g => ({ ...g, open: false }))} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4500 }}>
+        <div data-testid="graph-modal" onClick={() => setGraph(g => ({ ...g, open: false }))} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4500 }}>
           <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', borderRadius: '14px', width: '720px', maxHeight: '80vh', display: 'flex', flexDirection: 'column', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
             <div style={{ padding: '16px 20px', borderBottom: '1px solid #e5e7eb', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <h3 style={{ fontSize: '16px', fontWeight: 'bold', color: '#1f2937' }}>🕸️ 知识图谱</h3>
@@ -1103,16 +1103,16 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
       outlineOffset: '-3px'
     }}>
       {/* 标题栏（分屏拖拽把手） */}
-      <div onMouseDown={(e) => onPaneDragStart(e, pane.id)}
+      <div data-testid="pane-handle" onMouseDown={(e) => onPaneDragStart(e, pane.id)}
         style={{
           padding: '8px 16px', borderBottom: '1px solid #e5e7eb', display: 'flex', alignItems: 'center',
           justifyContent: 'space-between', backgroundColor: '#f9fafb', flexShrink: 0,
           cursor: isPaneDragging ? 'grabbing' : 'grab', userSelect: 'none'
         }}>
-        <span style={{ fontSize: '13px', fontWeight: '600', color: isActive ? '#1d4ed8' : '#374151' }}>
+        <span data-testid="pane-title" style={{ fontSize: '13px', fontWeight: '600', color: isActive ? '#1d4ed8' : '#374151' }}>
           ⠿ 📂 {nodeName || '未选择节点'}
         </span>
-        {canClose && <span className="pane-close" onClick={onClose} style={{ cursor: 'pointer', color: '#9ca3af', fontSize: '16px', padding: '0 4px' }} title="关闭分屏">×</span>}
+        {canClose && <span className="pane-close" data-testid="pane-close" onClick={onClose} style={{ cursor: 'pointer', color: '#9ca3af', fontSize: '16px', padding: '0 4px' }} title="关闭分屏">×</span>}
       </div>
 
       {/* 消息区 */}
