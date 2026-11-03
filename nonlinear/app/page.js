@@ -42,11 +42,11 @@ const GLOBAL_CSS = `
 .markdown-body th,.markdown-body td{border:1px solid #e5e7eb;padding:6px 10px;text-align:left}
 .markdown-body th{background:#f9fafb;font-weight:600}
 .markdown-body a{color:#2563eb;text-decoration:underline}
-.hl-term{background:#fef08a;color:#92400e;padding:1px 4px;border-radius:4px;border-bottom:2px dashed #f59e0b;cursor:pointer;font-weight:600}
-.hl-term:hover{filter:brightness(0.96)}
-.hl-term[data-color="blue"]{background:#bfdbfe;color:#1e3a8a;border-bottom-color:#3b82f6}
-.hl-term[data-color="pink"]{background:#fbcfe8;color:#9d174d;border-bottom-color:#ec4899}
-.hl-term[data-color="green"]{background:#bbf7d0;color:#14532d;border-bottom-color:#22c55e}
+.hl-term{background:#fef08a;color:#92400e;padding:1px 0;border-radius:0;cursor:pointer;font-weight:600}
+.hl-term:hover{filter:brightness(0.94)}
+.hl-term[data-color="blue"]{background:#bfdbfe;color:#1e3a8a}
+.hl-term[data-color="pink"]{background:#fbcfe8;color:#9d174d}
+.hl-term[data-color="green"]{background:#bbf7d0;color:#14532d}
 `
 
 /* 系统提示词（想改 AI 人设就改这里） */
@@ -230,9 +230,12 @@ function resolveSelectionCtx(range) {
     const pre = document.createRange()
     pre.setStart(host, 0)
     pre.setEnd(range.startContainer, range.startOffset)
-    const base = pre.toString().length
-    const total = range.toString().length
+    const rawSel = range.toString()
+    const total = rawSel.length
     if (total <= 0) return null
+    const base = pre.toString().length
+    const startAbs = base + (total - rawSel.trimStart().length)
+    const endAbs = base + total - (total - rawSel.trimEnd().length)
 
     const fragments = []
     const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT)
@@ -242,14 +245,12 @@ function resolveSelectionCtx(range) {
       const len = node.data.length
       const nodeStart = offset
       offset += len
-      const from = Math.max(nodeStart, base)
-      const to = Math.min(nodeStart + len, base + total)
+      const from = Math.max(nodeStart, startAbs)
+      const to = Math.min(nodeStart + len, endAbs)
       if (from >= to) continue
-      const raw = node.data.slice(from - nodeStart, to - nodeStart)
-      const piece = raw.trim()
-      if (!piece) continue
-      const lead = raw.length - raw.trimStart().length
-      const before = full.slice(0, from + lead)
+      const piece = node.data.slice(from - nodeStart, to - nodeStart)
+      if (!piece.trim()) continue
+      const before = full.slice(0, from)
       fragments.push({ text: piece, index: before.split(piece).length - 1 })
     }
     if (fragments.length === 0) return null

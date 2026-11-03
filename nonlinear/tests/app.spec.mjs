@@ -689,6 +689,14 @@ test('划词：长选区与跨格式选区都能完整标记', { tag: ['@F-27'] 
   await expect(answer.locator('.hl-term').first()).toHaveText('重点内容')
   await expect(answer.locator('.hl-term').last()).toHaveText('结尾')
 
+  // 两段之间不能有缝隙：无横向内边距，且首段右边界正好贴住次段左边界
+  const boxes = await answer.locator('.hl-term').evaluateAll(els => els.map(e => {
+    const r = e.getBoundingClientRect()
+    return { left: r.left, right: r.right, padLeft: getComputedStyle(e).paddingLeft }
+  }))
+  expect(boxes[0].padLeft).toBe('0px')
+  expect(boxes[0].right).toBeCloseTo(boxes[1].left, 0)
+
   // 点击其中一段，菜单对应整段选区，删除会整组移除
   await answer.locator('.hl-term').first().click()
   await expect(page.getByTestId('hl-menu')).toContainText('重点内容结尾')
