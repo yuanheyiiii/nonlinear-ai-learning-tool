@@ -827,6 +827,11 @@ test('大纲：右键可新建空白子节点并直接命名', { tag: ['@F-31'] 
   await page.goto('/')
 
   await node(page, '代理函数').click({ button: 'right' })
+  // 右键菜单只用纯文字，不带 emoji
+  await expect(page.getByTestId('menu-rename')).toHaveText('重命名')
+  await expect(page.getByTestId('menu-new-branch')).toHaveText('新建空白分支')
+  await expect(page.getByTestId('menu-delete')).toHaveText('删除')
+
   await page.getByTestId('menu-new-branch').click()
 
   // 新建后立即进入重命名，输入的默认名是「新分支」

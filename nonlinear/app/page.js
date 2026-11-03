@@ -1579,11 +1579,11 @@ export default function Home() {
       {contextMenu && (
         <div ref={menuRef} style={{ position: 'fixed', left: contextMenu.x, top: contextMenu.y, backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '8px', boxShadow: '0 4px 12px rgba(0,0,0,0.15)', padding: '4px', zIndex: 2000, minWidth: '120px' }}>
           <div data-testid="menu-rename" onClick={() => { startRename(contextMenu.nodeId, findNodeName(outline, contextMenu.nodeId)) }} style={{ padding: '8px 12px', fontSize: '13px', color: '#374151', cursor: 'pointer', borderRadius: '4px' }}
-            onMouseEnter={e => e.target.style.backgroundColor = '#f3f4f6'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>✏️ 重命名</div>
+            onMouseEnter={e => e.target.style.backgroundColor = '#f3f4f6'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>重命名</div>
           <div data-testid="menu-new-branch" onClick={() => addEmptyBranch(contextMenu.nodeId)} style={{ padding: '8px 12px', fontSize: '13px', color: '#374151', cursor: 'pointer', borderRadius: '4px' }}
-            onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f3f4f6'} onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>＋ 新建空白分支</div>
+            onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f3f4f6'} onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>新建空白分支</div>
           <div data-testid="menu-delete" onClick={() => deleteNode(contextMenu.nodeId)} style={{ padding: '8px 12px', fontSize: '13px', color: '#dc2626', cursor: 'pointer', borderRadius: '4px' }}
-            onMouseEnter={e => e.target.style.backgroundColor = '#fef2f2'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>🗑️ 删除</div>
+            onMouseEnter={e => e.target.style.backgroundColor = '#fef2f2'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>删除</div>
         </div>
       )}
 
