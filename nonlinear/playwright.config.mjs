@@ -1,0 +1,28 @@
+import { defineConfig } from '@playwright/test'
+
+// 测试专用端口，避免和本地正在运行的 3000/3100 冲突
+const PORT = 3101
+
+export default defineConfig({
+  testDir: './tests',
+  timeout: 30_000,
+  expect: { timeout: 6_000 },
+  // 共用同一个服务进程与 localStorage 场景，串行执行更稳定
+  fullyParallel: false,
+  workers: 1,
+  retries: 0,
+  reporter: [['list']],
+  use: {
+    baseURL: `http://127.0.0.1:${PORT}`,
+    channel: 'chrome',          // 直接用本机 Chrome，免下载 Playwright 浏览器
+    headless: true,
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
+  },
+  webServer: {
+    command: `npm run build && npx next start -p ${PORT}`,
+    url: `http://127.0.0.1:${PORT}`,
+    reuseExistingServer: true,
+    timeout: 180_000,
+  },
+})

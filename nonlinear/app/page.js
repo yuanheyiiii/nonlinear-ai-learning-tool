@@ -803,7 +803,7 @@ export default function Home() {
       <style dangerouslySetInnerHTML={{ __html: GLOBAL_CSS }} />
 
       {/* ===== 左侧大纲 ===== */}
-      <aside style={{ width: '280px', backgroundColor: 'white', borderRight: '1px solid #e5e7eb', display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
+      <aside data-testid="outline" style={{ width: '280px', backgroundColor: 'white', borderRight: '1px solid #e5e7eb', display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
         <div style={{ padding: '16px 8px', overflowY: 'auto', flex: 1 }}>
           <h2 style={{ fontSize: '12px', fontWeight: 'bold', color: '#6b7280', marginBottom: '12px', letterSpacing: '0.05em', paddingLeft: '8px' }}>学习大纲</h2>
           <OutlineTree
@@ -841,7 +841,7 @@ export default function Home() {
             const isActive = panes.some(p => p.id === activePaneId && p.tabId === tabId)
             const isDraggingThis = tabDrag?.tabId === tabId
             return (
-              <div key={tabId} onMouseDown={(e) => handleTabMouseDown(e, tabId)} style={{
+              <div key={tabId} data-testid="tab" data-tab-name={name} onMouseDown={(e) => handleTabMouseDown(e, tabId)} style={{
                 display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 12px', borderRadius: '8px 8px 0 0',
                 backgroundColor: isActive ? 'white' : 'transparent',
                 border: isActive ? '1px solid #e5e7eb' : '1px solid transparent',
@@ -907,16 +907,16 @@ export default function Home() {
       {/* 右键菜单 */}
       {contextMenu && (
         <div ref={menuRef} style={{ position: 'fixed', left: contextMenu.x, top: contextMenu.y, backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '8px', boxShadow: '0 4px 12px rgba(0,0,0,0.15)', padding: '4px', zIndex: 2000, minWidth: '120px' }}>
-          <div onClick={() => { startRename(contextMenu.nodeId, findNodeName(outline, contextMenu.nodeId)) }} style={{ padding: '8px 12px', fontSize: '13px', color: '#374151', cursor: 'pointer', borderRadius: '4px' }}
+          <div data-testid="menu-rename" onClick={() => { startRename(contextMenu.nodeId, findNodeName(outline, contextMenu.nodeId)) }} style={{ padding: '8px 12px', fontSize: '13px', color: '#374151', cursor: 'pointer', borderRadius: '4px' }}
             onMouseEnter={e => e.target.style.backgroundColor = '#f3f4f6'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>✏️ 重命名</div>
-          <div onClick={() => deleteNode(contextMenu.nodeId)} style={{ padding: '8px 12px', fontSize: '13px', color: '#dc2626', cursor: 'pointer', borderRadius: '4px' }}
+          <div data-testid="menu-delete" onClick={() => deleteNode(contextMenu.nodeId)} style={{ padding: '8px 12px', fontSize: '13px', color: '#dc2626', cursor: 'pointer', borderRadius: '4px' }}
             onMouseEnter={e => e.target.style.backgroundColor = '#fef2f2'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>🗑️ 删除</div>
         </div>
       )}
 
       {/* API Key 设置弹窗 */}
       {showSettings && (
-        <div onClick={() => apiKey && setShowSettings(false)} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 5000 }}>
+        <div data-testid="settings-modal" onClick={() => apiKey && setShowSettings(false)} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 5000 }}>
           <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', borderRadius: '14px', padding: '26px', width: '440px', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
             <h3 style={{ fontSize: '18px', fontWeight: 'bold', color: '#1f2937', marginBottom: '6px' }}>🔑 配置你的 DeepSeek API Key</h3>
             <p style={{ fontSize: '12px', color: '#6b7280', marginBottom: '16px', lineHeight: '1.7' }}>
@@ -924,7 +924,7 @@ export default function Home() {
             </p>
             <div style={{ marginBottom: '10px' }}>
               <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>API Key（sk- 开头）</div>
-              <input type="password" value={keyInput} onChange={e => { setKeyInput(e.target.value); setTestStatus(null) }}
+              <input type="password" data-testid="key-input" value={keyInput} onChange={e => { setKeyInput(e.target.value); setTestStatus(null) }}
                 placeholder="sk-xxxxxxxxxxxxxxxx"
                 style={{ width: '100%', border: '1px solid #d1d5db', borderRadius: '8px', padding: '10px 12px', fontSize: '13px', outline: 'none', boxSizing: 'border-box' }} />
             </div>
@@ -935,12 +935,12 @@ export default function Home() {
             {testStatus === 'fail' && <div style={{ padding: '8px 12px', backgroundColor: '#fef2f2', color: '#dc2626', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>❌ 连接失败，请检查 Key 是否正确、余额是否充足</div>}
             {testStatus === 'testing' && <div style={{ padding: '8px 12px', backgroundColor: '#eff6ff', color: '#1d4ed8', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>⏳ 正在测试连接...</div>}
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', alignItems: 'center' }}>
-              <span onClick={clearLocalData} style={{ marginRight: 'auto', fontSize: '12px', color: '#9ca3af', cursor: 'pointer', textDecoration: 'underline' }}>
+              <span data-testid="clear-storage" onClick={clearLocalData} style={{ marginRight: 'auto', fontSize: '12px', color: '#9ca3af', cursor: 'pointer', textDecoration: 'underline' }}>
                 清除本地存档
               </span>
               <button onClick={testKey} disabled={testStatus === 'testing'}
                 style={{ padding: '9px 16px', borderRadius: '8px', border: '1px solid #d1d5db', backgroundColor: 'white', color: '#374151', fontSize: '13px', cursor: 'pointer' }}>测试连接</button>
-              <button onClick={saveKey}
+              <button data-testid="save-key" onClick={saveKey}
                 style={{ padding: '9px 20px', borderRadius: '8px', border: 'none', backgroundColor: '#2563eb', color: 'white', fontSize: '13px', fontWeight: '500', cursor: 'pointer' }}>保存</button>
             </div>
           </div>
@@ -949,7 +949,7 @@ export default function Home() {
 
       {/* 查重弹窗 */}
       {dupDialog && (
-        <div onClick={() => setDupDialog(null)} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4000 }}>
+        <div data-testid="dup-dialog" onClick={() => setDupDialog(null)} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4000 }}>
           <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', borderRadius: '12px', padding: '24px', width: '360px', boxShadow: '0 10px 30px rgba(0,0,0,0.2)' }}>
             <h3 style={{ fontSize: '16px', fontWeight: 'bold', color: '#1f2937', marginBottom: '10px' }}>该节点已存在</h3>
             <p style={{ fontSize: '14px', color: '#4b5563', marginBottom: '22px', lineHeight: '1.7' }}>
@@ -958,11 +958,11 @@ export default function Home() {
               <span style={{ fontSize: '12px', color: '#9ca3af' }}>选择“否”将在当前位置下新建为「<strong style={{ color: '#7c3aed' }}>{dupDialog.nextName}</strong>」。</span>
             </p>
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
-              <button onClick={() => { actuallyAddChild(dupDialog.parentTabId, dupDialog.term); setDupDialog(null) }}
+              <button data-testid="dup-create" onClick={() => { actuallyAddChild(dupDialog.parentTabId, dupDialog.term); setDupDialog(null) }}
                 style={{ padding: '8px 16px', borderRadius: '8px', border: '1px solid #d1d5db', backgroundColor: 'white', color: '#374151', fontSize: '13px', cursor: 'pointer' }}>
                 否，新建为「{dupDialog.nextName}」
               </button>
-              <button onClick={() => { openInPane(dupDialog.existingNodeId); setDupDialog(null) }}
+              <button data-testid="dup-goto" onClick={() => { openInPane(dupDialog.existingNodeId); setDupDialog(null) }}
                 style={{ padding: '8px 16px', borderRadius: '8px', border: 'none', backgroundColor: '#2563eb', color: 'white', fontSize: '13px', fontWeight: '500', cursor: 'pointer' }}>是，跳转</button>
             </div>
           </div>
@@ -1023,7 +1023,7 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
   }
 
   return (
-    <div onMouseDown={onFocus} style={{
+    <div data-testid="pane" data-pane-id={pane.id} onMouseDown={onFocus} style={{
       ...paneStyle, display: 'flex', flexDirection: 'column', borderLeft: '1px solid #e5e7eb',
       backgroundColor: isActive ? 'white' : '#fafafa', overflow: 'hidden', position: 'relative',
       opacity: isPaneDragging ? 0.5 : 1,
@@ -1044,14 +1044,14 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
       </div>
 
       {/* 消息区 */}
-      <div style={{ flex: 1, padding: '16px', overflowY: 'auto' }}>
+      <div data-testid="messages" style={{ flex: 1, padding: '16px', overflowY: 'auto' }}>
         {!pane.tabId ? (
           <div style={{ textAlign: 'center', color: '#9ca3af', fontSize: '14px', marginTop: '60px' }}>从左侧大纲选择节点</div>
         ) : messages.length === 0 ? (
           <div style={{ textAlign: 'center', color: '#9ca3af', fontSize: '13px', marginTop: '40px' }}>还没有对话，在下方提问开始学习 🎓</div>
         ) : (
           messages.map((msg, i) => (
-            <div key={i} style={{ display: 'flex', justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start', marginBottom: '14px' }}>
+            <div key={i} data-testid={msg.role === 'user' ? 'msg-user' : 'msg-ai'} style={{ display: 'flex', justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start', marginBottom: '14px' }}>
               <div style={{
                 backgroundColor: msg.role === 'user' ? '#2563eb' : (msg.error ? '#fef2f2' : 'white'),
                 color: msg.role === 'user' ? 'white' : (msg.error ? '#dc2626' : '#1f2937'),
@@ -1076,7 +1076,7 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
       {pane.tabId && (
         <div style={{ borderTop: '1px solid #e5e7eb', padding: '12px', backgroundColor: 'white', flexShrink: 0 }}>
           <div style={{ display: 'flex', gap: '6px' }}>
-            <input type="text" value={input}
+            <input type="text" data-testid="chat-input" value={input}
               onChange={e => setInput(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend() } }}
               disabled={sending}
@@ -1085,7 +1085,7 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
                 flex: 1, border: '1px solid #d1d5db', borderRadius: '8px', padding: '8px 12px',
                 fontSize: '13px', outline: 'none', backgroundColor: sending ? '#f3f4f6' : 'white', color: '#1f2937'
               }} />
-            <button onClick={handleSend} disabled={sending} style={{
+            <button data-testid="send" onClick={handleSend} disabled={sending} style={{
               backgroundColor: sending ? '#9ca3af' : '#2563eb', color: 'white',
               padding: '8px 14px', borderRadius: '8px', fontSize: '13px', fontWeight: '500',
               border: 'none', cursor: sending ? 'not-allowed' : 'pointer'
@@ -1118,7 +1118,7 @@ function OutlineTree({ nodes, activeId, onSelect, onRightClick, renamingId, rena
     return (
       <div key={node.id}>
         {showBefore && <div style={{ height: 2, backgroundColor: '#2563eb', marginLeft: depth * 16 + 8 }} />}
-        <div onClick={() => { if (!isDragging) onSelect(node.id) }}
+        <div data-testid="outline-node" data-node-name={plainName(node.name)} data-node-id={node.id} onClick={() => { if (!isDragging) onSelect(node.id) }}
           onContextMenu={e => onRightClick(e, node.id)}
           onMouseDown={e => onDragStart(e, node.id)} onMouseUp={onDragEnd} onMouseLeave={onDragEnd} onMouseMove={e => onDragOver(e, node.id)}
           style={{
