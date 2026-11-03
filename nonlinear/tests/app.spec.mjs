@@ -322,10 +322,12 @@ test('密钥：测试连接可反馈成功与失败', { tag: ['@F-03'] }, async 
         body: `data: ${JSON.stringify({ choices: [{ delta: { content: '连接成功' } }] })}\n\ndata: [DONE]\n\n`,
       })
     }
+    const status = mode === 'auth' ? 401 : 500
+    const error = mode === 'auth' ? 'Invalid token' : 'upstream exploded'
     return route.fulfill({
-      status: 500,
+      status,
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ error: 'invalid key' }),
+      body: JSON.stringify({ error }),
     })
   })
 
@@ -333,9 +335,17 @@ test('密钥：测试连接可反馈成功与失败', { tag: ['@F-03'] }, async 
   await page.getByTestId('test-key').click()
   await expect(page.getByTestId('key-test-result')).toContainText('连接成功')
 
-  mode = 'fail'
+  // 失败要说清是服务端挂了，而不是让用户去猜 Key 和余额
+  mode = 'server'
   await page.getByTestId('test-key').click()
-  await expect(page.getByTestId('key-test-result')).toContainText('连接失败')
+  const result = page.getByTestId('key-test-result')
+  await expect(result).toContainText('连接失败：服务端出错：upstream exploded')
+  await expect(result).not.toContainText('余额')
+
+  // 真正的鉴权失败才指向 Key
+  mode = 'auth'
+  await page.getByTestId('test-key').click()
+  await expect(result).toContainText('连接失败：API Key 无效或已过期')
 })
 
 // ---------------------------------------------------------------- 大纲：长按拖拽
@@ -509,19 +519,46 @@ test('渲染：区间波浪号不被误判为删除线，成对 ~~ 仍生效', {
   await expect(body.locator('del')).toHaveText('这条结论已过时')
 })
 
-test('请求失败：显示错误气泡', { tag: ['@F-24'] }, async ({ page }) => {
+test('请求失败：显示错误气泡并区分原因', { tag: ['@F-24'] }, async ({ page }) => {
   await seed(page)
+  let reply = { status: 500, body: { error: 'mock 服务端炸了' } }
   await page.route('**/api/chat', route => route.fulfill({
-    status: 500,
+    status: reply.status,
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ error: 'mock 配额不足' }),
+    body: JSON.stringify(reply.body),
   }))
   await page.goto('/')
 
-  await page.getByTestId('chat-input').fill('这次会失败')
-  await page.getByTestId('send').click()
+  const ask = async text => {
+    await page.getByTestId('chat-input').fill(text)
+    await page.getByTestId('send').click()
+  }
 
-  await expect(page.getByTestId('msg-ai').last()).toContainText('❌ 请求失败：mock 配额不足')
+  // 500 是服务端问题：只报原因，不该让用户去检查 Key
+  await ask('这次会失败')
+  let bubble = page.getByTestId('msg-ai').last()
+  await expect(bubble).toContainText('❌ 请求失败：服务端出错：mock 服务端炸了')
+  await expect(bubble).not.toContainText('API Key')
+
+  // 429 是限流：提示稍后重试，也不该甩给 Key
+  reply = { status: 429, body: { error: 'rate limit exceeded' } }
+  await ask('再试一次')
+  bubble = page.getByTestId('msg-ai').last()
+  await expect(bubble).toContainText('限流')
+  await expect(bubble).not.toContainText('API Key')
+
+  // 402 才提示余额/额度
+  reply = { status: 402, body: { error: 'Insufficient Balance' } }
+  await ask('第三次')
+  bubble = page.getByTestId('msg-ai').last()
+  await expect(bubble).toContainText('余额或额度不足')
+
+  // 401 才是真的 Key 问题
+  reply = { status: 401, body: { error: 'Invalid token' } }
+  await ask('第四次')
+  bubble = page.getByTestId('msg-ai').last()
+  await expect(bubble).toContainText('API Key 无效或已过期')
+  await expect(bubble).not.toContainText('余额')
 })
 
 // ---------------------------------------------------------------- 划词标记

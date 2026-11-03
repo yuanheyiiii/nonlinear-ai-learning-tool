@@ -400,6 +400,36 @@ function isDescendant(nodes, ancId, maybeDescId) {
   return check(anc)
 }
 
+/* 把请求错误翻译成「下一步该做什么」：只有鉴权/余额问题才提 API Key */
+function explainChatError(err) {
+  const status = Number(err?.status) || 0
+  const raw = (err?.message || '').trim()
+  const text = raw.toLowerCase()
+
+  if (/缺少 api key/.test(text)) return '还没有配置 API Key，请到左下角「设置」里填写。'
+  if (status === 401 || status === 403 || /invalid token|unauthorized|authentication|invalid api[ _-]?key|鉴权/.test(text)) {
+    return 'API Key 无效或已过期，请到「设置」里重新填写。'
+  }
+  if (status === 402 || /insufficient|balance|quota|欠费|余额|额度|配额/.test(text)) {
+    return '账户余额或额度不足，请充值后再试。'
+  }
+  if (status === 429 || /rate limit|too many requests|限流|频率/.test(text)) {
+    return '请求太频繁被服务商限流，等几秒再试。'
+  }
+  if (status === 404 || /model.*(not found|不存在)|no such model/.test(text)) {
+    return '接口或模型不存在，请到「设置」里核对 Base URL 与模型名。'
+  }
+  if (/超时|timeout|timed out/.test(text)) {
+    return '等待模型响应超时，稍后重试或把问题拆短一些。'
+  }
+  if (!status && /failed to fetch|network|econnrefused|enotfound|fetch failed/.test(text)) {
+    return '连不上服务，请检查网络，或确认接口地址可以访问。'
+  }
+  if (status === 400) return '请求被服务商拒绝：' + (raw || '参数不正确')
+  if (status >= 500) return '服务端出错' + (raw ? `：${raw}` : '') + '，稍后重试。'
+  return raw || '未知错误，请稍后重试。'
+}
+
 /* 流式读取 SSE：把 DeepSeek 增量文本一段段交给 onDelta */
 async function streamChat(messages, apiKey, onDelta, config = DEFAULT_LLM_CONFIG) {
   const res = await fetch('/api/chat', {
@@ -411,7 +441,9 @@ async function streamChat(messages, apiKey, onDelta, config = DEFAULT_LLM_CONFIG
   if (!res.ok) {
     let msg = `请求失败 (${res.status})`
     try { const j = await res.json(); msg = j.error || msg } catch {}
-    throw new Error(msg)
+    const err = new Error(msg)
+    err.status = res.status
+    throw err
   }
 
   const reader = res.body.getReader()
@@ -522,6 +554,7 @@ export default function Home() {
   const [showSettings, setShowSettings] = useState(false)
   const [keyInput, setKeyInput] = useState('')
   const [testStatus, setTestStatus] = useState(null)
+  const [testError, setTestError] = useState('')
   const [llmConfig, setLlmConfig] = useState(DEFAULT_LLM_CONFIG)
   const [configInput, setConfigInput] = useState(DEFAULT_LLM_CONFIG)
   const [configError, setConfigError] = useState('')
@@ -574,13 +607,20 @@ export default function Home() {
 
   async function testKey() {
     const k = keyInput.trim()
-    if (!k && normalizeLlmConfig(configInput).provider !== 'ollama') { setTestStatus('fail'); return }
+    if (!k && normalizeLlmConfig(configInput).provider !== 'ollama') {
+      setTestError('还没有填写 API Key。')
+      setTestStatus('fail')
+      return
+    }
     setTestStatus('testing')
+    setTestError('')
     try {
       let got = ''
       await streamChat([{ role: 'user', content: '说"连接成功"四个字' }], k, d => { got += d }, normalizeLlmConfig(configInput))
       setTestStatus(got.length > 0 ? 'ok' : 'fail')
-    } catch {
+      if (!got.length) setTestError('接口有响应但没有返回内容，请确认模型名是否正确。')
+    } catch (err) {
+      setTestError(explainChatError(err))
       setTestStatus('fail')
     }
   }
@@ -1188,7 +1228,7 @@ export default function Home() {
     } catch (err) {
       setOutline(prev => updateNodeMessage(prev, tabId, tempId, m => ({
         ...m, loading: false, streaming: false, error: true,
-        text: `❌ 请求失败：${err.message}\n\n请检查 API Key 是否正确、余额是否充足。`
+        text: `❌ 请求失败：${explainChatError(err)}`
       })))
     }
   }
@@ -1215,7 +1255,7 @@ export default function Home() {
       }, llmConfig)
       setGraph(g => ({ ...g, loading: false }))
     } catch (err) {
-      setGraph(g => ({ ...g, loading: false, error: err.message }))
+      setGraph(g => ({ ...g, loading: false, error: explainChatError(err) }))
     }
   }
 
@@ -1642,7 +1682,7 @@ export default function Home() {
             </div>
             {configError && <div data-testid="config-error" style={{ padding: '8px 12px', backgroundColor: '#fef2f2', color: '#dc2626', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>{configError}</div>}
             {testStatus === 'ok' && <div data-testid="key-test-result" style={{ padding: '8px 12px', backgroundColor: '#ecfdf5', color: '#059669', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>✅ 连接成功！API Key 有效</div>}
-            {testStatus === 'fail' && <div data-testid="key-test-result" style={{ padding: '8px 12px', backgroundColor: '#fef2f2', color: '#dc2626', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>❌ 连接失败，请检查 Key 是否正确、余额是否充足</div>}
+            {testStatus === 'fail' && <div data-testid="key-test-result" style={{ padding: '8px 12px', backgroundColor: '#fef2f2', color: '#dc2626', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>❌ 连接失败{testError ? '：' + testError : ''}</div>}
             {testStatus === 'testing' && <div data-testid="key-test-result" style={{ padding: '8px 12px', backgroundColor: '#eff6ff', color: '#1d4ed8', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>⏳ 正在测试连接...</div>}
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', alignItems: 'center' }}>
               <span data-testid="clear-storage" onClick={clearLocalData} style={{ marginRight: 'auto', fontSize: '12px', color: '#9ca3af', cursor: 'pointer', textDecoration: 'underline' }}>
