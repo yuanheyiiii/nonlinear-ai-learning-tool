@@ -42,7 +42,7 @@
 
 ```bash
 cd nonlinear
-npm test               # 覆盖校验 + 33 条端到端测试（约 30 秒）
+npm test               # 覆盖校验 + 35 条端到端测试（约 35 秒）
 npm run test:features   # 只校验功能清单与测试标签是否一一对应
 npm run test:only      # 只跑端到端测试
 npm run test:headed    # 带浏览器界面

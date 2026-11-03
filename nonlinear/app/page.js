@@ -64,6 +64,34 @@ const SYSTEM_PROMPT = `你是"非线性 AI 学习工具"的内置导师，基于
 
 const SEARCH_PAGE_SIZE = 20
 
+// 模型服务商预设：全部走 OpenAI 兼容协议（/chat/completions + SSE）
+const PROVIDERS = [
+  { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', keyHint: 'sk- 开头' },
+  { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', keyHint: 'sk- 开头' },
+  { id: 'moonshot', label: 'Kimi（Moonshot）', baseUrl: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k', keyHint: 'sk- 开头' },
+  { id: 'zhipu', label: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', keyHint: '平台生成的 Key' },
+  { id: 'qwen', label: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', keyHint: 'sk- 开头' },
+  { id: 'ollama', label: 'Ollama（本地）', baseUrl: 'http://localhost:11434/v1', model: 'llama3.1', keyHint: '本地通常留空' },
+  { id: 'custom', label: '自定义（OpenAI 兼容）', baseUrl: '', model: '', keyHint: '按服务商要求填写' },
+]
+
+const LLM_CONFIG_KEY = 'nonlinear_llm_config_v1'
+const DEFAULT_LLM_CONFIG = { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' }
+
+function providerPreset(id) {
+  return PROVIDERS.find(p => p.id === id) || null
+}
+
+// 读取旧配置时容错：字段缺失/类型不对都回落到默认值
+function normalizeLlmConfig(raw) {
+  const input = raw && typeof raw === 'object' ? raw : {}
+  const provider = providerPreset(input.provider) ? input.provider : 'deepseek'
+  const preset = providerPreset(provider)
+  const baseUrl = typeof input.baseUrl === 'string' && input.baseUrl.trim() ? input.baseUrl.trim() : (preset?.baseUrl || '')
+  const model = typeof input.model === 'string' && input.model.trim() ? input.model.trim() : (preset?.model || '')
+  return { provider, baseUrl, model }
+}
+
 /* ============================================================
    工具函数（模块级）
    ============================================================ */
@@ -237,11 +265,11 @@ function isDescendant(nodes, ancId, maybeDescId) {
 }
 
 /* 流式读取 SSE：把 DeepSeek 增量文本一段段交给 onDelta */
-async function streamChat(messages, apiKey, onDelta) {
+async function streamChat(messages, apiKey, onDelta, config = DEFAULT_LLM_CONFIG) {
   const res = await fetch('/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ apiKey, messages }),
+    body: JSON.stringify({ apiKey, messages, baseUrl: config.baseUrl, model: config.model }),
   })
 
   if (!res.ok) {
@@ -330,19 +358,46 @@ export default function Home() {
   const [showSettings, setShowSettings] = useState(false)
   const [keyInput, setKeyInput] = useState('')
   const [testStatus, setTestStatus] = useState(null)
+  const [llmConfig, setLlmConfig] = useState(DEFAULT_LLM_CONFIG)
+  const [configInput, setConfigInput] = useState(DEFAULT_LLM_CONFIG)
+  const [configError, setConfigError] = useState('')
 
   useEffect(() => {
     // 密钥只保存在用户自己的浏览器 localStorage 中，不进入构建产物
     const saved = localStorage.getItem('deepseek_api_key') || ''
     setApiKey(saved)
     setKeyInput(saved)
+    try {
+      const raw = JSON.parse(localStorage.getItem(LLM_CONFIG_KEY) || 'null')
+      if (raw) {
+        const cfg = normalizeLlmConfig(raw)
+        setLlmConfig(cfg)
+        setConfigInput(cfg)
+      }
+    } catch {}
     if (!saved) setShowSettings(true)
   }, [])
 
+  // 每次打开设置窗，都用已保存的配置回填，避免看到上一次没保存的草稿
+  useEffect(() => {
+    if (!showSettings) return
+    setConfigInput(llmConfig)
+    setKeyInput(apiKey)
+    setConfigError('')
+    setTestStatus(null)
+  }, [showSettings, apiKey, llmConfig])
+
   function saveKey() {
     const k = keyInput.trim()
+    const cfg = normalizeLlmConfig(configInput)
+    if (!cfg.baseUrl || !cfg.model) { setConfigError('请先填写接口地址和模型名'); return }
+    if (!/^https?:\/\//i.test(cfg.baseUrl)) { setConfigError('接口地址需要以 http:// 或 https:// 开头'); return }
+    setConfigError('')
     localStorage.setItem('deepseek_api_key', k)
+    localStorage.setItem(LLM_CONFIG_KEY, JSON.stringify(cfg))
     setApiKey(k)
+    setLlmConfig(cfg)
+    setConfigInput(cfg)
     setShowSettings(false)
     setTestStatus(null)
   }
@@ -355,11 +410,11 @@ export default function Home() {
 
   async function testKey() {
     const k = keyInput.trim()
-    if (!k) { setTestStatus('fail'); return }
+    if (!k && normalizeLlmConfig(configInput).provider !== 'ollama') { setTestStatus('fail'); return }
     setTestStatus('testing')
     try {
       let got = ''
-      await streamChat([{ role: 'user', content: '说"连接成功"四个字' }], k, d => { got += d })
+      await streamChat([{ role: 'user', content: '说"连接成功"四个字' }], k, d => { got += d }, normalizeLlmConfig(configInput))
       setTestStatus(got.length > 0 ? 'ok' : 'fail')
     } catch {
       setTestStatus('fail')
@@ -909,7 +964,7 @@ export default function Home() {
   // ===== 🤖 发送消息（流式） =====
   async function sendMessage(tabId, text) {
     if (!text.trim() || !tabId) return
-    if (!apiKey) { setShowSettings(true); return }
+    if (!apiKey && llmConfig.provider !== 'ollama') { setShowSettings(true); return }
 
     const userText = text.trim()
     const tempId = 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)
@@ -936,7 +991,7 @@ export default function Home() {
         setOutline(prev => updateNodeMessage(prev, tabId, tempId, m => ({
           ...m, text: (m.text || '') + delta, loading: false
         })))
-      })
+      }, llmConfig)
       setOutline(prev => updateNodeMessage(prev, tabId, tempId, m => ({
         ...m, loading: false, streaming: false
       })))
@@ -967,7 +1022,7 @@ export default function Home() {
     try {
       await streamChat(messages, apiKey, delta => {
         setGraph(g => ({ ...g, text: g.text + delta, loading: false }))
-      })
+      }, llmConfig)
       setGraph(g => ({ ...g, loading: false }))
     } catch (err) {
       setGraph(g => ({ ...g, loading: false, error: err.message }))
@@ -1197,7 +1252,7 @@ export default function Home() {
             fontSize: '13px', fontWeight: '500', cursor: 'pointer',
             display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px'
           }}>
-            {apiKey ? '✅ API 已配置' : '⚙️ 设置 API Key'}
+            {apiKey || llmConfig.provider === 'ollama' ? '✅ API 已配置' : '⚙️ 设置 API Key'}
           </button>
           <button data-testid="generate-graph" onClick={generateGraph} style={{ width: '100%', padding: '10px 16px', backgroundColor: '#7c3aed', color: 'white', border: 'none', borderRadius: '8px', fontSize: '14px', fontWeight: '500', cursor: 'pointer' }}
             onMouseEnter={e => e.target.style.backgroundColor = '#6d28d9'} onMouseLeave={e => e.target.style.backgroundColor = '#7c3aed'}>
@@ -1261,7 +1316,7 @@ export default function Home() {
               isPaneDragging={paneDrag?.dragId === pane.id && paneDrag?.active}
               isPaneDropTarget={paneDrag?.active && paneDrag?.overId === pane.id && paneDrag?.dragId !== pane.id}
               onPaneDragStart={handlePaneDragStart}
-              hasKey={!!apiKey}
+              hasKey={!!apiKey || llmConfig.provider === 'ollama'}
               focusMsgId={focusMsg?.id}
             />
           ))}
@@ -1328,21 +1383,58 @@ export default function Home() {
 
       {/* API Key 设置弹窗 */}
       {showSettings && (
-        <div data-testid="settings-modal" onClick={() => apiKey && setShowSettings(false)} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 5000 }}>
+        <div data-testid="settings-modal" onClick={() => (apiKey || llmConfig.provider === 'ollama') && setShowSettings(false)} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 5000 }}>
           <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', borderRadius: '14px', padding: '26px', width: '440px', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
-            <h3 style={{ fontSize: '18px', fontWeight: 'bold', color: '#1f2937', marginBottom: '6px' }}>🔑 配置你的 DeepSeek API Key</h3>
+            <h3 style={{ fontSize: '18px', fontWeight: 'bold', color: '#1f2937', marginBottom: '6px' }}>🔑 配置模型 API</h3>
             <p style={{ fontSize: '12px', color: '#6b7280', marginBottom: '16px', lineHeight: '1.7' }}>
-              Key 只保存在<b>你自己的浏览器</b>里，不会上传服务器、不会分享给他人。每位使用者配置自己的 Key，费用各自承担。
+              支持所有 <b>OpenAI 兼容</b>接口：选一个预设，或自己填地址和模型名。Key 只保存在<b>你自己的浏览器</b>里，不会分享给他人。
             </p>
+
             <div style={{ marginBottom: '10px' }}>
-              <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>API Key（sk- 开头）</div>
+              <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>服务商</div>
+              <select data-testid="provider-select" value={configInput.provider}
+                onChange={e => {
+                  const id = e.target.value
+                  const preset = providerPreset(id)
+                  setConfigInput(prev => ({ provider: id, baseUrl: preset?.baseUrl || prev.baseUrl, model: preset?.model || prev.model }))
+                  setConfigError('')
+                  setTestStatus(null)
+                }}
+                style={{ width: '100%', border: '1px solid #d1d5db', borderRadius: '8px', padding: '9px 12px', fontSize: '13px', outline: 'none', boxSizing: 'border-box', backgroundColor: 'white', color: '#1f2937' }}>
+                {PROVIDERS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+              </select>
+            </div>
+
+            <div style={{ marginBottom: '10px' }}>
+              <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>接口地址</div>
+              <input data-testid="base-url-input" value={configInput.baseUrl}
+                onChange={e => { setConfigInput(prev => ({ ...prev, baseUrl: e.target.value })); setConfigError('') }}
+                placeholder="https://api.deepseek.com/v1"
+                style={{ width: '100%', border: '1px solid #d1d5db', borderRadius: '8px', padding: '9px 12px', fontSize: '13px', outline: 'none', boxSizing: 'border-box' }} />
+              <div style={{ fontSize: '10px', color: '#9ca3af', marginTop: '4px' }}>填到 /v1 即可，末尾的 /chat/completions 会自动补上。</div>
+            </div>
+
+            <div style={{ marginBottom: '10px' }}>
+              <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>模型名</div>
+              <input data-testid="model-input" value={configInput.model}
+                onChange={e => { setConfigInput(prev => ({ ...prev, model: e.target.value })); setConfigError('') }}
+                placeholder="deepseek-chat"
+                style={{ width: '100%', border: '1px solid #d1d5db', borderRadius: '8px', padding: '9px 12px', fontSize: '13px', outline: 'none', boxSizing: 'border-box' }} />
+            </div>
+
+            <div style={{ marginBottom: '10px' }}>
+              <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>
+                API Key<span style={{ color: '#9ca3af', fontWeight: 400 }}>（{providerPreset(configInput.provider)?.keyHint || '按服务商要求填写'}）</span>
+              </div>
               <input type="password" data-testid="key-input" value={keyInput} onChange={e => { setKeyInput(e.target.value); setTestStatus(null) }}
                 placeholder="sk-xxxxxxxxxxxxxxxx"
                 style={{ width: '100%', border: '1px solid #d1d5db', borderRadius: '8px', padding: '10px 12px', fontSize: '13px', outline: 'none', boxSizing: 'border-box' }} />
             </div>
-            <div style={{ fontSize: '11px', color: '#9ca3af', marginBottom: '16px', lineHeight: '1.6' }}>
-              还没有 Key？访问 <b>platform.deepseek.com</b> → 注册 → 左侧「API Keys」→ 创建 → 复制粘贴到这里。<br />💰 费用极低，充 5 元可用很久。
+
+            <div style={{ fontSize: '11px', color: '#9ca3af', marginBottom: '14px', lineHeight: '1.6' }}>
+              DeepSeek 的 Key 在 platform.deepseek.com 创建；本地 Ollama 通常不需要 Key。切换服务商会使用该服务商的模型与计费。
             </div>
+            {configError && <div data-testid="config-error" style={{ padding: '8px 12px', backgroundColor: '#fef2f2', color: '#dc2626', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>{configError}</div>}
             {testStatus === 'ok' && <div data-testid="key-test-result" style={{ padding: '8px 12px', backgroundColor: '#ecfdf5', color: '#059669', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>✅ 连接成功！API Key 有效</div>}
             {testStatus === 'fail' && <div data-testid="key-test-result" style={{ padding: '8px 12px', backgroundColor: '#fef2f2', color: '#dc2626', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>❌ 连接失败，请检查 Key 是否正确、余额是否充足</div>}
             {testStatus === 'testing' && <div data-testid="key-test-result" style={{ padding: '8px 12px', backgroundColor: '#eff6ff', color: '#1d4ed8', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>⏳ 正在测试连接...</div>}

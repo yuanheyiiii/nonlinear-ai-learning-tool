@@ -790,3 +790,71 @@ test('搜索：面板高度随结果自适应，点击搜索外区域退出', { 
   expect(tall.height).toBeGreaterThan(small.height + 100)
   await expect(page.getByTestId('search-progress')).toBeVisible()
 })
+
+// ---------------------------------------------------------------- 服务商配置
+
+test('模型：可切换服务商预设或自定义兼容接口', { tag: ['@F-36'] }, async ({ page }) => {
+  const requests = await mockChat(page)
+  await page.goto('/')
+
+  // 默认 DeepSeek
+  await expect(page.getByTestId('provider-select')).toHaveValue('deepseek')
+  await expect(page.getByTestId('model-input')).toHaveValue('deepseek-chat')
+
+  // 选预设自动回填地址与模型
+  await page.getByTestId('provider-select').selectOption('moonshot')
+  await expect(page.getByTestId('base-url-input')).toHaveValue('https://api.moonshot.cn/v1')
+  await expect(page.getByTestId('model-input')).toHaveValue('moonshot-v1-8k')
+  await page.getByTestId('key-input').fill('sk-moon')
+  await page.getByTestId('save-key').click()
+  await expect(page.getByTestId('settings-modal')).toBeHidden()
+
+  // 配置写入本地，并随请求发到后端
+  const savedCfg = await page.evaluate(k => JSON.parse(localStorage.getItem(k)), 'nonlinear_llm_config_v1')
+  expect(savedCfg).toMatchObject({ provider: 'moonshot', baseUrl: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' })
+  await page.getByTestId('chat-input').fill('你好')
+  await page.getByTestId('send').click()
+  await expect(page.getByTestId('msg-ai').last()).toContainText('测试回答')
+  expect(requests.at(-1)).toMatchObject({ baseUrl: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' })
+
+  // 自定义：缺地址时拒绝保存
+  await page.getByRole('button', { name: /API 已配置/ }).click()
+  await page.getByTestId('provider-select').selectOption('custom')
+  await page.getByTestId('base-url-input').fill('')
+  await page.getByTestId('save-key').click()
+  await expect(page.getByTestId('config-error')).toContainText('接口地址')
+  await expect(page.getByTestId('settings-modal')).toBeVisible()
+
+  // 填合法地址后保存，刷新仍保留
+  await page.getByTestId('base-url-input').fill('http://127.0.0.1:11434/v1')
+  await page.getByTestId('model-input').fill('qwen2.5')
+  await page.getByTestId('save-key').click()
+  await expect(page.getByTestId('settings-modal')).toBeHidden()
+  await page.reload()
+  await page.getByRole('button', { name: /API 已配置/ }).click()
+  await expect(page.getByTestId('provider-select')).toHaveValue('custom')
+  await expect(page.getByTestId('base-url-input')).toHaveValue('http://127.0.0.1:11434/v1')
+  await expect(page.getByTestId('model-input')).toHaveValue('qwen2.5')
+
+  // 本地 Ollama：允许空 Key，仍可直接对话
+  await page.getByTestId('provider-select').selectOption('ollama')
+  await expect(page.getByTestId('base-url-input')).toHaveValue('http://localhost:11434/v1')
+  await page.getByTestId('key-input').fill('')
+  await page.getByTestId('save-key').click()
+  await expect(page.getByTestId('settings-modal')).toBeHidden()
+  await expect(page.getByRole('button', { name: /API 已配置/ })).toBeVisible()
+})
+
+test('模型：非法接口地址被后端拒绝，不会发起转发', { tag: ['@F-36'] }, async ({ request }) => {
+  const res = await request.post('/api/chat', {
+    data: { apiKey: 'sk-x', messages: [{ role: 'user', content: 'hi' }], baseUrl: 'ftp://example.com/v1', model: 'm' },
+  })
+  expect(res.status()).toBe(400)
+  expect((await res.json()).error).toContain('http')
+
+  // 本地地址允许不带 Key：通过校验，只在上游连不上时返回 502
+  const local = await request.post('/api/chat', {
+    data: { apiKey: '', messages: [{ role: 'user', content: 'hi' }], baseUrl: 'http://127.0.0.1:1/v1', model: 'm' },
+  })
+  expect(local.status()).toBe(502)
+})
