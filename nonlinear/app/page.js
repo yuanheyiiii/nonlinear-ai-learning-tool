@@ -218,7 +218,7 @@ function MarkdownView({ text, highlights, onTermClick }) {
       const t = nodeToText(children)
       if (highlights.some(h => h.text === t)) {
         return (
-          <strong className="hl-term" title="点击加入大纲" onClick={() => onTermClick && onTermClick(t)}>
+          <strong className="hl-term" title="点击后可加入大纲或删除标记" onClick={(e) => { e.stopPropagation(); onTermClick && onTermClick(t, e) }}>
             {children}
           </strong>
         )
@@ -312,6 +312,7 @@ export default function Home() {
 
   // ===== 划词标记 =====
   const [highlights, setHighlights] = useState([])
+  const [termMenu, setTermMenu] = useState(null)
   const [markerPos, setMarkerPos] = useState(null)
   const [selectedText, setSelectedText] = useState('')
 
@@ -617,6 +618,22 @@ export default function Home() {
     const max = Math.min(SIDEBAR_MAX, Math.round(window.innerWidth * 0.5))
     return Math.max(SIDEBAR_MIN, Math.min(max, w))
   }
+
+  // ===== 高亮词操作菜单 =====
+  useEffect(() => {
+    if (!termMenu) return
+    function onDown(e) {
+      if (e.target.closest('[data-testid="hl-menu"]') || e.target.closest('.hl-term')) return
+      setTermMenu(null)
+    }
+    function onKey(e) { if (e.key === 'Escape') setTermMenu(null) }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [termMenu])
 
   // ===== 划词标记 =====
   function handleMouseUp(e) {
@@ -943,7 +960,7 @@ export default function Home() {
               messages={findMessages(outline, pane.tabId)}
               nodeName={plainName(findNodeName(outline, pane.tabId))}
               highlights={highlights}
-              onTermClick={(term) => addChildToNode(pane.tabId, term)}
+              onTermClick={(term, e) => setTermMenu({ text: term, x: e.clientX, y: e.clientY, parentTabId: pane.tabId })}
               onSend={(text) => sendMessage(pane.tabId, text)}
               isPaneDragging={paneDrag?.dragId === pane.id && paneDrag?.active}
               isPaneDropTarget={paneDrag?.active && paneDrag?.overId === pane.id && paneDrag?.dragId !== pane.id}
@@ -974,6 +991,30 @@ export default function Home() {
         <button className="marker-btn" data-testid="marker-btn" onClick={markText} style={{ position: 'fixed', left: markerPos.x, top: markerPos.y, transform: 'translate(-50%, -100%)', backgroundColor: '#7c3aed', color: 'white', border: 'none', borderRadius: '8px', padding: '6px 12px', fontSize: '12px', fontWeight: '600', cursor: 'pointer', boxShadow: '0 2px 8px rgba(124,58,237,0.4)', zIndex: 999 }}>
           🏷️ 标记
         </button>
+      )}
+
+      {/* 高亮词操作菜单 */}
+      {termMenu && (
+        <div data-testid="hl-menu" onClick={e => e.stopPropagation()}
+          style={{
+            position: 'fixed',
+            left: Math.max(8, Math.min(termMenu.x, window.innerWidth - 180)),
+            top: Math.max(8, Math.min(termMenu.y, window.innerHeight - 96)),
+            backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '8px',
+            boxShadow: '0 6px 16px rgba(0,0,0,0.14)', padding: '4px', zIndex: 3000, minWidth: '160px',
+          }}>
+          <div style={{ padding: '4px 10px 6px', fontSize: '11px', color: '#9ca3af', borderBottom: '1px solid #f3f4f6', marginBottom: '4px', maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            「{termMenu.text}」
+          </div>
+          <div data-testid="hl-add" onClick={() => { const m = termMenu; setTermMenu(null); addChildToNode(m.parentTabId, m.text) }}
+            style={{ padding: '7px 10px', fontSize: '13px', color: '#374151', cursor: 'pointer', borderRadius: '4px' }}
+            onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f3f4f6'}
+            onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>➕ 加入大纲</div>
+          <div data-testid="hl-remove" onClick={() => { const m = termMenu; setTermMenu(null); setHighlights(prev => prev.filter(h => h.text !== m.text)) }}
+            style={{ padding: '7px 10px', fontSize: '13px', color: '#dc2626', cursor: 'pointer', borderRadius: '4px' }}
+            onMouseEnter={e => e.currentTarget.style.backgroundColor = '#fef2f2'}
+            onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>🗑 删除标记</div>
+        </div>
       )}
 
       {/* 右键菜单 */}

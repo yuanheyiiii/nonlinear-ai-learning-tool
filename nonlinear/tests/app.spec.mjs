@@ -169,6 +169,7 @@ test('查重：点击已存在的词会弹窗，选择跳转到已有节点', { 
   await page.goto('/')
 
   await page.locator('.hl-term', { hasText: '贝叶斯优化' }).click()
+  await page.getByTestId('hl-add').click()
   await expect(page.getByTestId('dup-dialog')).toBeVisible()
   await expect(page.getByTestId('dup-dialog')).toContainText('大纲中已存在')
 
@@ -183,6 +184,7 @@ test('查重：选择新建副本会生成「（1）」节点且不覆盖原节�
   await page.goto('/')
 
   await page.locator('.hl-term', { hasText: '贝叶斯优化' }).click()
+  await page.getByTestId('hl-add').click()
   await page.getByTestId('dup-create').click()
 
   await expect(page.getByTestId('dup-dialog')).toBeHidden()
@@ -195,6 +197,7 @@ test('分支：点击新词直接在大纲生成子节点，不弹查重窗', { 
   await page.goto('/')
 
   await page.locator('.hl-term', { hasText: '梯度下降' }).click()
+  await page.getByTestId('hl-add').click()
 
   await expect(page.getByTestId('dup-dialog')).toBeHidden()
   await expect(node(page, '梯度下降')).toHaveCount(1)
@@ -563,4 +566,41 @@ test('知识图谱：弹窗流式展示生成结果', { tag: ['@F-29'] }, async 
   await expect(page.getByTestId('graph-modal')).toBeVisible()
   await expect(page.getByTestId('graph-modal')).toContainText('主题')
   await expect(page.getByTestId('graph-modal')).toContainText('高斯过程')
+})
+
+// ---------------------------------------------------------------- 高亮词操作菜单
+
+test('高亮词：点击可加入大纲或删除标记', { tag: ['@F-30'] }, async ({ page }) => {
+  await seed(page)
+  await page.goto('/')
+
+  await selectInAnswer(page, 'Markdown')
+  await page.getByTestId('marker-btn').click()
+  const term = page.locator('.hl-term', { hasText: 'Markdown' })
+  await expect(term).toHaveCount(1)
+
+  // 点击高亮词 → 出现两个操作
+  await term.click()
+  await expect(page.getByTestId('hl-menu')).toBeVisible()
+  await expect(page.getByTestId('hl-add')).toContainText('加入大纲')
+  await expect(page.getByTestId('hl-remove')).toContainText('删除标记')
+
+  // 点空白处关闭
+  await page.mouse.click(640, 520)
+  await expect(page.getByTestId('hl-menu')).toBeHidden()
+
+  // 加入大纲：生成对应子节点
+  await term.click()
+  await page.getByTestId('hl-add').click()
+  await expect(node(page, 'Markdown')).toHaveCount(1)
+
+  // 删除标记：高亮消失，但大纲节点保留
+  await page.locator('.hl-term', { hasText: 'Markdown' }).click()
+  await page.getByTestId('hl-remove').click()
+  await expect(page.locator('.hl-term')).toHaveCount(0)
+  await expect(node(page, 'Markdown')).toHaveCount(1)
+
+  await page.waitForTimeout(600)
+  const saved = await page.evaluate(k => JSON.parse(localStorage.getItem(k)).highlights, STORAGE_KEY)
+  expect(saved).toHaveLength(0)
 })
