@@ -666,3 +666,42 @@ test('大纲：有子节点的层级可收起展开，状态随存档保留', { 
   await page.getByTestId('menu-new-branch').click()
   await expect(node(page, '新分支')).toHaveCount(1)
 })
+
+// ---------------------------------------------------------------- 搜索
+
+test('搜索：可查节点名称与聊天记录并定位', { tag: ['@F-33'] }, async ({ page }) => {
+  await seed(page)
+  await page.goto('/')
+  const input = page.getByTestId('search-input')
+
+  // 节点名称命中：回车打开第一条，并清空搜索
+  await input.fill('采集函数')
+  await expect(page.getByTestId('search-result')).toHaveCount(1)
+  await expect(page.getByTestId('search-result').first()).toHaveAttribute('data-result-type', 'node')
+  await input.press('Enter')
+  await expect(page.getByTestId('tab')).toHaveCount(3)
+  await expect(page.getByTestId('pane-title')).toContainText('采集函数')
+  await expect(input).toHaveValue('')
+
+  // 聊天记录命中：显示层级路径与片段，点击后描边该条消息
+  await input.fill('生活中的例子')
+  const msgHit = page.locator('[data-testid="search-result"][data-result-type="message"]').first()
+  await expect(msgHit).toContainText('贝叶斯优化')
+  await expect(msgHit).toContainText('高斯过程')
+  await expect(msgHit.locator('mark')).toContainText('生活中的例子')
+  await msgHit.click()
+  await expect(page.locator('[data-msg-id][data-focus="true"]')).toHaveCount(1)
+  await expect(input).toHaveValue('')
+
+  // 无匹配 → 空态；Esc 清空
+  await input.fill('不存在的词')
+  await expect(page.getByTestId('search-empty')).toBeVisible()
+  await expect(page.getByTestId('search-result')).toHaveCount(0)
+  await input.press('Escape')
+  await expect(input).toHaveValue('')
+
+  // 快捷键聚焦
+  await page.locator('body').click({ position: { x: 700, y: 400 } })
+  await page.keyboard.press('Control+k')
+  await expect(input).toBeFocused()
+})

@@ -155,6 +155,66 @@ function findNodeById(nodes, id) {
   return null
 }
 
+// 搜索结果片段：截取命中词前后一小段，压掉换行
+function makeSnippet(text, kw) {
+  const raw = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!raw) return ''
+  const idx = raw.toLowerCase().indexOf(kw.toLowerCase())
+  if (idx < 0) return raw.slice(0, 60)
+  const start = Math.max(0, idx - 16)
+  const end = Math.min(raw.length, idx + kw.length + 38)
+  return (start > 0 ? '…' : '') + raw.slice(start, end) + (end < raw.length ? '…' : '')
+}
+
+// 大纲搜索：同时匹配节点名称与聊天记录，结果保留层级路径便于区分同名节点
+function searchOutline(nodes, query, limit = 80) {
+  const kw = String(query || '').trim().toLowerCase()
+  if (!kw) return []
+  const results = []
+  function walk(ns, path) {
+    for (const n of ns) {
+      if (results.length >= limit) return
+      const name = plainName(n.name)
+      const nodePath = [...path, name]
+      if (name.toLowerCase().includes(kw)) {
+        results.push({ key: 'n-' + n.id, type: 'node', nodeId: n.id, msgId: null, role: null, path: nodePath, snippet: '' })
+      }
+      for (let mi = 0; mi < (n.messages || []).length; mi++) {
+        if (results.length >= limit) return
+        const m = n.messages[mi]
+        const text = String(m.text || '')
+        if (text.toLowerCase().includes(kw)) {
+          // 老消息没有 id：用节点内下标兜底，渲染端使用同一规则
+          const msgId = m.id || ('i' + mi)
+          results.push({ key: 'm-' + n.id + '-' + msgId + '-' + results.length, type: 'message', nodeId: n.id, msgId, role: m.role, path: nodePath, snippet: makeSnippet(text, kw) })
+        }
+      }
+      if (n.children && n.children.length > 0) walk(n.children, nodePath)
+    }
+  }
+  walk(nodes, [])
+  return results
+}
+
+// 把一段文本按关键词切成命中/未命中片段，便于 <mark> 渲染
+function splitByKeyword(text, kw) {
+  const raw = String(text || '')
+  const k = String(kw || '').trim()
+  if (!k) return [{ text: raw, hit: false }]
+  const parts = []
+  const lower = raw.toLowerCase()
+  const target = k.toLowerCase()
+  let i = 0
+  while (i < raw.length) {
+    const idx = lower.indexOf(target, i)
+    if (idx < 0) { parts.push({ text: raw.slice(i), hit: false }); break }
+    if (idx > i) parts.push({ text: raw.slice(i, idx), hit: false })
+    parts.push({ text: raw.slice(idx, idx + k.length), hit: true })
+    i = idx + k.length
+  }
+  return parts
+}
+
 function isDescendant(nodes, ancId, maybeDescId) {
   const anc = findNodeById(nodes, ancId)
   if (!anc) return false
@@ -314,6 +374,11 @@ export default function Home() {
   const [highlights, setHighlights] = useState([])
   const [termMenu, setTermMenu] = useState(null)
   const [collapsedIds, setCollapsedIds] = useState([])
+  // 搜索：输入即查，命中的聊天记录定位后短暂高亮
+  const [searchQuery, setSearchQuery] = useState('')
+  const [focusMsg, setFocusMsg] = useState(null)
+  const searchInputRef = useRef(null)
+  const searchResults = useMemo(() => searchOutline(outline, searchQuery), [outline, searchQuery])
   const [markerPos, setMarkerPos] = useState(null)
   const [selectedText, setSelectedText] = useState('')
 
@@ -722,6 +787,39 @@ export default function Home() {
     })
   }
 
+  function jumpToSearchResult(result) {
+    expandAncestors(result.nodeId)
+    openInPane(result.nodeId)
+    if (result.msgId) setFocusMsg({ id: result.msgId, ticket: Date.now() })
+    setSearchQuery('')
+    // 结果可能落在很长的树里：把对应行滚进视野
+    setTimeout(() => {
+      const row = document.querySelector(`[data-testid="outline-node"][data-node-id="${result.nodeId}"]`)
+      if (row) row.scrollIntoView({ block: 'nearest' })
+    }, 0)
+  }
+
+  useEffect(() => {
+    function onKey(e) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setOutlineCollapsed(false)
+        setTimeout(() => searchInputRef.current?.focus(), 0)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  // 聊天记录命中后滚动到那条消息；1.6 秒后取消高亮
+  useEffect(() => {
+    if (!focusMsg) return
+    const el = document.querySelector(`[data-msg-id="${focusMsg.id}"]`)
+    if (el) el.scrollIntoView({ block: 'center' })
+    const timer = setTimeout(() => setFocusMsg(null), 1600)
+    return () => clearTimeout(timer)
+  }, [focusMsg, panes])
+
   function toggleCollapse(nodeId) {
     setCollapsedIds(prev => prev.includes(nodeId) ? prev.filter(id => id !== nodeId) : [...prev, nodeId])
   }
@@ -921,6 +1019,8 @@ export default function Home() {
           <div data-testid="outline-rail" style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', paddingTop: '10px', gap: '10px' }}>
             <button data-testid="sidebar-expand" onClick={() => setOutlineCollapsed(false)} title="展开大纲"
               style={{ width: '22px', height: '22px', padding: 0, border: '1px solid #e5e7eb', borderRadius: '6px', backgroundColor: 'white', color: '#6b7280', fontSize: '12px', lineHeight: 1, cursor: 'pointer' }}>»</button>
+            <button data-testid="sidebar-search-open" title="搜索" onClick={() => { setOutlineCollapsed(false); setTimeout(() => searchInputRef.current?.focus(), 0) }}
+              style={{ width: '22px', height: '22px', padding: 0, border: '1px solid #e5e7eb', borderRadius: '6px', backgroundColor: 'white', color: '#6b7280', fontSize: '11px', lineHeight: 1, cursor: 'pointer' }}>🔍</button>
             <div style={{ writingMode: 'vertical-rl', fontSize: '11px', color: '#9ca3af', letterSpacing: '0.18em', userSelect: 'none' }}>学习大纲</div>
           </div>
         ) : (
@@ -930,6 +1030,57 @@ export default function Home() {
             <h2 style={{ fontSize: '12px', fontWeight: 'bold', color: '#6b7280', margin: 0, letterSpacing: '0.05em' }}>学习大纲</h2>
             <button data-testid="sidebar-collapse" onClick={() => setOutlineCollapsed(true)} title="折叠大纲"
               style={{ width: '22px', height: '22px', padding: 0, border: '1px solid #e5e7eb', borderRadius: '6px', backgroundColor: 'white', color: '#6b7280', fontSize: '12px', lineHeight: 1, cursor: 'pointer' }}>«</button>
+          </div>
+
+          {/* 搜索：节点名称 + 聊天记录 */}
+          <div style={{ marginBottom: '12px', paddingLeft: '8px', paddingRight: '8px' }}>
+            <div style={{ position: 'relative' }}>
+              <input ref={searchInputRef} data-testid="search-input" value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Escape') { e.preventDefault(); setSearchQuery('') }
+                  if (e.key === 'Enter' && searchResults.length > 0) { e.preventDefault(); jumpToSearchResult(searchResults[0]) }
+                }}
+                placeholder="搜索节点或聊天记录…"
+                style={{ width: '100%', boxSizing: 'border-box', border: '1px solid #e5e7eb', borderRadius: '8px', padding: '6px 26px 6px 10px', fontSize: '12px', color: '#1f2937', backgroundColor: '#f9fafb', outline: 'none' }} />
+              {searchQuery ? (
+                <span data-testid="search-clear" onClick={() => setSearchQuery('')} title="清空搜索"
+                  style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', color: '#9ca3af', fontSize: '11px', cursor: 'pointer' }}>✕</span>
+              ) : (
+                <span style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', color: '#cbd5e1', fontSize: '10px' }}>⌘K</span>
+              )}
+            </div>
+            {searchQuery.trim() && (
+              <div data-testid="search-results" style={{ marginTop: '6px', maxHeight: '240px', overflowY: 'auto', border: '1px solid #e5e7eb', borderRadius: '8px', backgroundColor: 'white' }}>
+                {searchResults.length === 0 ? (
+                  <div data-testid="search-empty" style={{ padding: '10px', fontSize: '11px', color: '#9ca3af', textAlign: 'center' }}>没有匹配的内容</div>
+                ) : (
+                  <>
+                    <div data-testid="search-count" style={{ padding: '6px 10px 4px', fontSize: '10px', color: '#9ca3af' }}>找到 {searchResults.length} 条</div>
+                    {searchResults.map(r => (
+                      <div key={r.key} data-testid="search-result" data-result-type={r.type} data-node-name={r.path[r.path.length - 1]}
+                        onClick={() => jumpToSearchResult(r)}
+                        style={{ padding: '6px 10px', cursor: 'pointer', borderTop: '1px solid #f3f4f6' }}
+                        onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f9fafb'}
+                        onMouseLeave={e => e.currentTarget.style.backgroundColor = 'white'}>
+                        <div style={{ fontSize: '11px', color: '#374151', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <span style={{ marginRight: '4px' }}>{r.type === 'node' ? '📄' : r.role === 'user' ? '🙋' : '🤖'}</span>
+                          <span style={{ color: '#6b7280' }}>{r.path.slice(0, -1).map(x => plainName(x) + ' / ').join('')}</span>
+                          <span style={{ fontWeight: 600 }}>{r.path[r.path.length - 1]}</span>
+                        </div>
+                        {r.snippet && (
+                          <div style={{ fontSize: '11px', color: '#9ca3af', lineHeight: 1.5, marginTop: '2px', wordBreak: 'break-word' }}>
+                            {splitByKeyword(r.snippet, searchQuery).map((part, i) => part.hit
+                              ? <mark key={i} style={{ backgroundColor: '#fef08a', color: '#92400e', padding: '0 1px', borderRadius: '2px' }}>{part.text}</mark>
+                              : <span key={i}>{part.text}</span>)}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
           </div>
           <OutlineTree
             nodes={outline} activeId={panes.find(p => p.id === activePaneId)?.tabId}
@@ -1015,6 +1166,7 @@ export default function Home() {
               isPaneDropTarget={paneDrag?.active && paneDrag?.overId === pane.id && paneDrag?.dragId !== pane.id}
               onPaneDragStart={handlePaneDragStart}
               hasKey={!!apiKey}
+              focusMsgId={focusMsg?.id}
             />
           ))}
 
@@ -1173,7 +1325,7 @@ export default function Home() {
 /* ============================================================
    Pane 组件（每个对话流）
    ============================================================ */
-function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey }) {
+function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId }) {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
 
@@ -1215,7 +1367,13 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
           <div style={{ textAlign: 'center', color: '#9ca3af', fontSize: '13px', marginTop: '40px' }}>还没有对话，在下方提问开始学习 🎓</div>
         ) : (
           messages.map((msg, i) => (
-            <div key={i} data-testid={msg.role === 'user' ? 'msg-user' : 'msg-ai'} style={{ display: 'flex', justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start', marginBottom: '14px' }}>
+            <div key={i} data-testid={msg.role === 'user' ? 'msg-user' : 'msg-ai'} data-msg-id={msg.id || ('i' + i)}
+              data-focus={focusMsgId && focusMsgId === (msg.id || ('i' + i)) ? 'true' : undefined}
+              style={{
+                display: 'flex', justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start', marginBottom: '14px',
+                borderRadius: '12px', transition: 'box-shadow 0.2s',
+                boxShadow: focusMsgId && focusMsgId === (msg.id || ('i' + i)) ? '0 0 0 3px #fbbf24' : 'none',
+              }}>
               <div style={{
                 backgroundColor: msg.role === 'user' ? '#2563eb' : (msg.error ? '#fef2f2' : 'white'),
                 color: msg.role === 'user' ? 'white' : (msg.error ? '#dc2626' : '#1f2937'),
