@@ -387,6 +387,8 @@ export default function Home() {
   const [searchScroll, setSearchScroll] = useState({ top: 0, height: 1, view: 1 })
   const [focusMsg, setFocusMsg] = useState(null)
   const searchInputRef = useRef(null)
+  const searchPanelRef = useRef(null)
+  const searchListRef = useRef(null)
   const searchResults = useMemo(() => searchOutline(outline, searchQuery), [outline, searchQuery])
   const visibleResults = useMemo(() => searchResults.slice(0, searchLimit), [searchResults, searchLimit])
   const isSearching = searchQuery.trim().length > 0
@@ -805,6 +807,31 @@ export default function Home() {
     setSearchScroll({ top: 0, height: 1, view: 1 })
   }
 
+  useEffect(() => {
+    if (!isSearching) return
+    function onMouseDown(e) {
+      if (searchPanelRef.current && searchPanelRef.current.contains(e.target)) return
+      if (searchInputRef.current && searchInputRef.current.contains(e.target)) return
+      setSearchQuery('')
+      setSearchLimit(SEARCH_PAGE_SIZE)
+      setSearchScroll({ top: 0, height: 1, view: 1 })
+    }
+    document.addEventListener('mousedown', onMouseDown)
+    return () => document.removeEventListener('mousedown', onMouseDown)
+  }, [isSearching])
+
+  useEffect(() => {
+    const el = searchListRef.current
+    if (!el) return
+    function measure() {
+      setSearchScroll({ top: el.scrollTop, height: el.scrollHeight, view: el.clientHeight })
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [visibleResults.length, isSearching])
+
   function jumpToSearchResult(result) {
     expandAncestors(result.nodeId)
     openInPane(result.nodeId)
@@ -1043,7 +1070,6 @@ export default function Home() {
           </div>
         ) : (
         <>
-        <>
         <div style={{ padding: '16px 8px 0', flexShrink: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', paddingLeft: '8px' }}>
             <h2 style={{ fontSize: '12px', fontWeight: 'bold', color: '#6b7280', margin: 0, letterSpacing: '0.05em' }}>学习大纲</h2>
@@ -1072,11 +1098,12 @@ export default function Home() {
           </div>
         </div>
 
-        {isSearching ? (
-          /* 搜索层：独占侧栏剩余高度，不再把提纲往下挤 */
-          <div data-testid="search-panel" style={{
-            flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
-            margin: '0 8px 12px', border: '1px solid #e5e7eb', borderRadius: '8px',
+        {isSearching && (
+          /* 搜索层：高度随结果条数伸缩，装不下时占满侧栏、把提纲压到 0 */
+          <div style={{ flex: '0 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', margin: '0 8px 12px' }}>
+          <div ref={searchPanelRef} data-testid="search-panel" style={{
+            display: 'flex', flexDirection: 'column', minHeight: 0, maxHeight: '100%',
+            border: '1px solid #e5e7eb', borderRadius: '8px',
             backgroundColor: 'white', overflow: 'hidden'
           }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '7px 10px', backgroundColor: '#f9fafb', borderBottom: '1px solid #f3f4f6', flexShrink: 0 }}>
@@ -1090,13 +1117,13 @@ export default function Home() {
             </div>
 
             {searchResults.length === 0 ? (
-              <div data-testid="search-empty" style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '11px', color: '#9ca3af' }}>没有匹配的内容</div>
+              <div data-testid="search-empty" style={{ padding: '26px 10px', textAlign: 'center', fontSize: '11px', color: '#9ca3af' }}>没有匹配的内容</div>
             ) : (
-              <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
-                <div data-testid="search-results" onScroll={e => {
+              <div style={{ flex: '0 1 auto', minHeight: 0, display: 'flex' }}>
+                <div ref={searchListRef} data-testid="search-results" onScroll={e => {
                   const el = e.currentTarget
                   setSearchScroll({ top: el.scrollTop, height: el.scrollHeight, view: el.clientHeight })
-                }} style={{ flex: 1, minWidth: 0, overflowY: 'auto', overscrollBehavior: 'contain' }}>
+                }} style={{ flex: '0 1 auto', minWidth: 0, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain' }}>
                   {visibleResults.map(r => (
                     <div key={r.key} data-testid="search-result" data-result-type={r.type} data-node-name={r.path[r.path.length - 1]}
                       onClick={() => jumpToSearchResult(r)}
@@ -1125,8 +1152,9 @@ export default function Home() {
                   )}
                 </div>
 
-                {/* 右侧竖向进度条：滑块表示当前滚动位置，长高度按可视比例 */}
-                <div data-testid="search-progress" style={{ width: '10px', flexShrink: 0, backgroundColor: '#eef2f7', borderLeft: '1px solid #f1f5f9', position: 'relative' }}>
+                {/* 右侧竖向进度条：滑块表示当前滚动位置，高度按可视比例 */}
+                {searchResults.length > 8 && (
+                <div data-testid="search-progress" data-scrollable={searchScroll.height > searchScroll.view + 1 ? 'true' : 'false'} style={{ width: '10px', flexShrink: 0, backgroundColor: '#eef2f7', borderLeft: '1px solid #f1f5f9', position: 'relative' }}>
                   {(() => {
                     const { top, height, view } = searchScroll
                     const scrollable = height > view + 1
@@ -1139,24 +1167,28 @@ export default function Home() {
                     }} />
                   })()}
                 </div>
+                )}
               </div>
             )}
           </div>
-        ) : (
-          <div style={{ padding: '4px 8px 16px', overflowY: 'auto', flex: 1 }}>
-            <OutlineTree
-              nodes={outline} activeId={panes.find(p => p.id === activePaneId)?.tabId}
-              onSelect={(nid) => openInPane(nid)}
-              onRightClick={handleRightClick} renamingId={renamingId} renameValue={renameValue}
-              setRenameValue={setRenameValue} renameInputRef={renameInputRef}
-              confirmRename={confirmRename} startRename={startRename}
-              dragState={dragState} isDragging={isDragging}
-              onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDragOver={handleDragOver}
-              collapsedIds={collapsedIds} onToggleCollapse={toggleCollapse}
-            />
           </div>
         )}
-        </>
+
+        <div data-testid="outline-scroll" style={{
+          padding: isSearching ? '0 8px' : '4px 8px 16px', boxSizing: 'border-box',
+          overflowY: 'auto', flex: 1, minHeight: 0
+        }}>
+          <OutlineTree
+            nodes={outline} activeId={panes.find(p => p.id === activePaneId)?.tabId}
+            onSelect={(nid) => openInPane(nid)}
+            onRightClick={handleRightClick} renamingId={renamingId} renameValue={renameValue}
+            setRenameValue={setRenameValue} renameInputRef={renameInputRef}
+            confirmRename={confirmRename} startRename={startRename}
+            dragState={dragState} isDragging={isDragging}
+            onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDragOver={handleDragOver}
+            collapsedIds={collapsedIds} onToggleCollapse={toggleCollapse}
+          />
+        </div>
         <div style={{ padding: '12px 8px', borderTop: '1px solid #e5e7eb', display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <button onClick={() => setShowSettings(true)} style={{
             width: '100%', padding: '9px 16px', backgroundColor: apiKey ? '#ecfdf5' : '#fef2f2',

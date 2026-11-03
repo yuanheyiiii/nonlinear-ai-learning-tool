@@ -708,7 +708,7 @@ test('搜索：可查节点名称与聊天记录并定位', { tag: ['@F-33'] }, 
 
 // ---------------------------------------------------------------- 搜索分层与分页
 
-test('搜索：结果独占一层并分页加载，不挤压大纲', { tag: ['@F-34'] }, async ({ page }) => {
+test('搜索：结果多时占满侧栏并分页加载', { tag: ['@F-34'] }, async ({ page }) => {
   const messages = Array.from({ length: 45 }, (_, i) => ({
     role: i % 2 ? 'ai' : 'user',
     text: `第 ${i + 1} 条 密集采样 记录，用来验证分页。`,
@@ -727,10 +727,12 @@ test('搜索：结果独占一层并分页加载，不挤压大纲', { tag: ['@F
 
   await page.getByTestId('search-input').fill('密集采样')
   await expect(page.getByTestId('search-panel')).toBeVisible()
-  // 搜索层出现时提纲整体让位，不再被结果往下挤
-  await expect(page.locator('[data-testid="outline-node"]')).toHaveCount(0)
+  // 结果装不下时，面板占满侧栏，把提纲压到 0（而不是把它挤出滚动区）
   const box = await page.getByTestId('search-panel').boundingBox()
   expect(box.height).toBeGreaterThan(300)
+  const outlineBox = await page.getByTestId('outline-scroll').boundingBox()
+  expect(outlineBox.height).toBeLessThan(5)
+  await expect(page.getByTestId('search-progress')).toHaveAttribute('data-scrollable', 'true')
 
   await expect(page.getByTestId('search-count')).toContainText('45')
   await expect(page.getByTestId('search-result')).toHaveCount(20)
@@ -745,4 +747,46 @@ test('搜索：结果独占一层并分页加载，不挤压大纲', { tag: ['@F
   await page.getByTestId('search-back').click()
   await expect(node(page, '大节点')).toHaveCount(1)
   await expect(page.getByTestId('search-input')).toHaveValue('')
+})
+
+test('搜索：面板高度随结果自适应，点击搜索外区域退出', { tag: ['@F-35'] }, async ({ page }) => {
+  const messages = Array.from({ length: 45 }, (_, i) => ({
+    role: i % 2 ? 'ai' : 'user',
+    text: `第 ${i + 1} 条 密集采样 记录，用来验证自适应高度。`,
+  }))
+  await seed(page, { state: {
+    version: 1,
+    outline: [
+      { id: '1', name: '大节点', children: [], messages: [] },
+      { id: '2', name: '高斯过程', children: [], messages },
+    ],
+    openTabs: ['1'], panes: [{ id: 'p1', tabId: '1' }], activePaneId: 'p1', splitRatio: 0.5,
+    highlights: [], outlineWidth: 280, outlineCollapsed: false, collapsedIds: [],
+  }})
+  await page.goto('/')
+
+  // 1 条命中：面板只占内容高度，下方提纲照常显示
+  await page.getByTestId('search-input').fill('第 1 条')
+  await expect(page.getByTestId('search-result')).toHaveCount(1)
+  const small = await page.getByTestId('search-panel').boundingBox()
+  expect(small.height).toBeLessThan(200)
+  const outlineBelow = await page.getByTestId('outline-scroll').boundingBox()
+  expect(outlineBelow.height).toBeGreaterThan(100)
+
+  // 点输入框本身不算“外部”，搜索保持
+  await page.getByTestId('search-input').click()
+  await expect(page.getByTestId('search-panel')).toBeVisible()
+
+  // 点聊天区：退出搜索，回到大纲
+  await page.locator('[data-testid="messages"]').click({ position: { x: 60, y: 80 } })
+  await expect(page.getByTestId('search-panel')).toHaveCount(0)
+  await expect(page.getByTestId('search-input')).toHaveValue('')
+  await expect(page.getByTestId('outline-scroll')).toBeVisible()
+
+  // 多条命中：面板撑到侧栏上限，进度条出现
+  await page.getByTestId('search-input').fill('密集采样')
+  await expect(page.getByTestId('search-result')).toHaveCount(20)
+  const tall = await page.getByTestId('search-panel').boundingBox()
+  expect(tall.height).toBeGreaterThan(small.height + 100)
+  await expect(page.getByTestId('search-progress')).toBeVisible()
 })
