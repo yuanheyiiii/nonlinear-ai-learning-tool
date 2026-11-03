@@ -36,7 +36,7 @@ npm run dev
 # http://localhost:3000
 ```
 
-需要 `.env.local` 中的 DeepSeek 配置（已被 `.gitignore` 忽略，不要提交或分享）。
+首次打开页面会弹出设置面板，粘贴你自己的 DeepSeek API Key 即可。密钥只保存在浏览器 `localStorage`，不会进入构建产物，也不随仓库分发。
 
 ### 参考：Threadscape-share
 
@@ -72,17 +72,19 @@ npm run dev -- -p 3001
 
 ## 安全提醒
 
-- 浏览器端不要直连模型 API，更不要用 `NEXT_PUBLIC_` 前缀存放密钥——该前缀会把密钥打包进前端产物。
-- 正确的做法是像 `Threadscape-share` 一样，密钥只存在于服务端环境变量，前端只调用自己的 `/api/chat`。
+- 不要把密钥写进 `NEXT_PUBLIC_` 开头的变量——该前缀会在构建时把值内联进前端产物，等于公开。
+- 当前实现：`nonlinear` 由用户在设置面板自填，密钥只存浏览器 `localStorage`；`Threadscape-share` 由服务端环境变量持有。
 - 如果历史文件夹曾被分享、上传或投屏，应视为密钥已泄露，请到模型控制台吊销后重建。
 
 ---
 
 ## 下一步（按优先级）
 
-1. 把 `nonlinear` 的密钥改为服务端读取，移除前端传 Key 的通道。
+1. ✅ 已移除 `NEXT_PUBLIC_` 密钥注入（2026-10-29），密钥改由用户自填。
 2. 给 `nonlinear` 加 localStorage 持久化，并把 `page.js` 拆成 `components/` 与 `lib/`。
 3. 实现「稍后提问队列」。
 4. 父链上下文注入，让子节点真正继承支线记忆。
 5. 知识图谱接入真实来源链接（复用 `Threadscape-share/app/api/sources`）。
 6. 支持导出大纲与对话。
+
+> 若将来要公网部署，把 `nonlinear` 改成服务端持钥（参考 `Threadscape-share`），避免任何人拿你的站点免费转发请求。

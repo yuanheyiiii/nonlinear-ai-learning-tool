@@ -254,11 +254,11 @@ export default function Home() {
   const [testStatus, setTestStatus] = useState(null)
 
   useEffect(() => {
+    // 密钥只保存在用户自己的浏览器 localStorage 中，不进入构建产物
     const saved = localStorage.getItem('deepseek_api_key') || ''
-    const envKey = process.env.NEXT_PUBLIC_DEEPSEEK_API_KEY || ''
-    setApiKey(saved || envKey)
-    setKeyInput(saved || envKey)
-    if (!saved && !envKey) setShowSettings(true)
+    setApiKey(saved)
+    setKeyInput(saved)
+    if (!saved) setShowSettings(true)
   }, [])
 
   function saveKey() {
