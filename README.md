@@ -10,7 +10,7 @@
 
 | 路径 | 定位 | 状态 |
 |---|---|---|
-| **`nonlinear/`** | **当前主线原型**（Next.js + JS + DeepSeek） | 交互最全，可运行，缺持久化与队列 |
+| **`nonlinear/`** | **当前主线原型**（Next.js + JS + DeepSeek） | 交互最全，已支持本地持久化，缺队列 |
 | `Threadscape-share/` | **工程参考原型**（Next.js + TS） | 服务端持有 Key、localStorage 持久化、追问队列、真实资料卡 |
 | `archive/versions/` | 历史代码快照（5 份 RTF） | 只读归档，见其中的 README |
 | `docs/` | 分析与说明文档 | `项目内容分析报告.md` |
@@ -61,7 +61,7 @@ npm run dev -- -p 3001
 | 无限层级 + 拖拽改父级 | ✅ |
 | 节点重名查重弹窗 | ✅（仅 nonlinear） |
 | 稍后提问队列 | ⚠️ 仅 Threadscape 有 |
-| 对话与大纲持久化 | ⚠️ 仅 Threadscape 有 |
+| 对话与大纲持久化 | ✅ 两套原型均支持 |
 | 子节点继承整条支线记忆 | ❌ 目前只带本节点消息 |
 | 知识图谱 + 客观资料引用 | ⚠️ 图谱为模型生成，来源仅 Threadscape 支持 |
 | 导出（Markdown / 图片） | ❌ |
@@ -81,10 +81,11 @@ npm run dev -- -p 3001
 ## 下一步（按优先级）
 
 1. ✅ 已移除 `NEXT_PUBLIC_` 密钥注入（2026-10-29），密钥改由用户自填。
-2. 给 `nonlinear` 加 localStorage 持久化，并把 `page.js` 拆成 `components/` 与 `lib/`。
-3. 实现「稍后提问队列」。
-4. 父链上下文注入，让子节点真正继承支线记忆。
-5. 知识图谱接入真实来源链接（复用 `Threadscape-share/app/api/sources`）。
-6. 支持导出大纲与对话。
+2. ✅ 已加入 localStorage 持久化（2026-10-29）。
+3. 把 `page.js` 拆成 `components/` 与 `lib/`。
+4. 实现「稍后提问队列」。
+5. 父链上下文注入，让子节点真正继承支线记忆。
+6. 知识图谱接入真实来源链接（复用 `Threadscape-share/app/api/sources`）。
+7. 支持导出大纲与对话。
 
 > 若将来要公网部署，把 `nonlinear` 改成服务端持钥（参考 `Threadscape-share`），避免任何人拿你的站点免费转发请求。

@@ -4,6 +4,10 @@ import { useState, useRef, useEffect, useMemo } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
+// 本地存档键名与版本；结构不兼容时递增版本即可让旧存档自然失效
+const STORAGE_KEY = 'nonlinear-outline-v1'
+const STORAGE_VERSION = 1
+
 /* ============================================================
    全局样式（Markdown 渲染 + 划词高亮）
    ============================================================ */
@@ -269,6 +273,12 @@ export default function Home() {
     setTestStatus(null)
   }
 
+  function clearLocalData() {
+    if (!window.confirm('确定清空本机保存的大纲、对话和分屏布局吗？此操作不可撤销。')) return
+    try { localStorage.removeItem(STORAGE_KEY) } catch {}
+    window.location.reload()
+  }
+
   async function testKey() {
     const k = keyInput.trim()
     if (!k) { setTestStatus('fail'); return }
@@ -297,6 +307,56 @@ export default function Home() {
   const [contextMenu, setContextMenu] = useState(null)
   const [dupDialog, setDupDialog] = useState(null)
   const [graph, setGraph] = useState({ open: false, text: '', loading: false, error: '' })
+
+  // ===== 本地持久化 =====
+  // 只把大纲、对话、布局存进 localStorage；API Key 单独用另一个键
+  const [hydrated, setHydrated] = useState(false)
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY)
+      const saved = raw ? JSON.parse(raw) : null
+      if (saved && saved.version === STORAGE_VERSION) {
+        const nodes = Array.isArray(saved.outline) ? saved.outline : []
+        if (Array.isArray(saved.outline)) setOutline(nodes)
+
+        // 只恢复仍然存在的节点，避免删掉节点后留下悬空标签
+        const validTabs = Array.isArray(saved.openTabs)
+          ? saved.openTabs.filter(id => !!findNodeById(nodes, id))
+          : []
+        setOpenTabs(validTabs)
+
+        const rawPanes = Array.isArray(saved.panes) ? saved.panes : []
+        const validPanes = rawPanes.map(p => ({
+          ...p,
+          tabId: p.tabId && findNodeById(nodes, p.tabId) ? p.tabId : null,
+        }))
+        if (validPanes.length > 0) {
+          setPanes(validPanes)
+          const validActive = validPanes.some(p => p.id === saved.activePaneId)
+          setActivePaneId(validActive ? saved.activePaneId : validPanes[0].id)
+        }
+
+        if (typeof saved.splitRatio === 'number') setSplitRatio(saved.splitRatio)
+        if (Array.isArray(saved.highlights)) setHighlights(saved.highlights)
+      }
+    } catch {}
+    setHydrated(true)
+  }, [])
+
+  useEffect(() => {
+    if (!hydrated) return
+    // 流式回答会高频触发，节流后再写，避免每 token 一次同步写盘
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          version: STORAGE_VERSION,
+          outline, openTabs, panes, activePaneId, splitRatio, highlights,
+        }))
+      } catch {}
+    }, 400)
+    return () => clearTimeout(timer)
+  }, [hydrated, outline, openTabs, panes, activePaneId, splitRatio, highlights])
 
   const menuRef = useRef(null)
   const tabsBarRef = useRef(null)
@@ -874,7 +934,10 @@ export default function Home() {
             {testStatus === 'ok' && <div style={{ padding: '8px 12px', backgroundColor: '#ecfdf5', color: '#059669', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>✅ 连接成功！API Key 有效</div>}
             {testStatus === 'fail' && <div style={{ padding: '8px 12px', backgroundColor: '#fef2f2', color: '#dc2626', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>❌ 连接失败，请检查 Key 是否正确、余额是否充足</div>}
             {testStatus === 'testing' && <div style={{ padding: '8px 12px', backgroundColor: '#eff6ff', color: '#1d4ed8', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>⏳ 正在测试连接...</div>}
-            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', alignItems: 'center' }}>
+              <span onClick={clearLocalData} style={{ marginRight: 'auto', fontSize: '12px', color: '#9ca3af', cursor: 'pointer', textDecoration: 'underline' }}>
+                清除本地存档
+              </span>
               <button onClick={testKey} disabled={testStatus === 'testing'}
                 style={{ padding: '9px 16px', borderRadius: '8px', border: '1px solid #d1d5db', backgroundColor: 'white', color: '#374151', fontSize: '13px', cursor: 'pointer' }}>测试连接</button>
               <button onClick={saveKey}
