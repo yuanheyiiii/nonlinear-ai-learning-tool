@@ -483,6 +483,32 @@ test('输入：空内容不发送，回车发送，生成中禁用', { tag: ['@F
   await expect(page.getByTestId('send')).toContainText('发送')
 })
 
+test('渲染：区间波浪号不被误判为删除线，成对 ~~ 仍生效', { tag: ['@F-37'] }, async ({ page }) => {
+  const state = {
+    version: 1,
+    outline: [{
+      id: 'a', name: '渲染', children: [],
+      messages: [{ role: 'ai', text: '实践建议：写严谨代码/公式要低温度（0.1~0.3），写广告文案/故事要高温度（0.7~1.0）。覆盖 30~70% 的场景。\n\n~~这条结论已过时~~' }],
+    }],
+    openTabs: ['a'],
+    panes: [{ id: 'pane-1', tabId: 'a' }],
+    activePaneId: 'pane-1',
+    splitRatio: 50,
+    highlights: [],
+  }
+  await seed(page, { state })
+  await page.goto('/')
+
+  const body = page.getByTestId('msg-ai').first()
+  await expect(body).toContainText('（0.1~0.3）')
+  await expect(body).toContainText('（0.7~1.0）')
+  await expect(body).toContainText('30~70%')
+
+  // 区间不应产生任何删除线，成对的 ~~ 仍然渲染
+  await expect(body.locator('del')).toHaveCount(1)
+  await expect(body.locator('del')).toHaveText('这条结论已过时')
+})
+
 test('请求失败：显示错误气泡', { tag: ['@F-24'] }, async ({ page }) => {
   await seed(page)
   await page.route('**/api/chat', route => route.fulfill({
