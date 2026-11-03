@@ -133,11 +133,17 @@ function splitTextByTerms(value, terms, counters, plan, allowWrap) {
         const seen = counters.get(term) || 0
         counters.set(term, seen + 1)
         const want = plan.get(term)
-        const hit = allowWrap && (want === 'all' || (want && want.has(seen)))
-        next.push(hit ? {
+        const mark = want && (want.all ? { text: term } : want.byIndex.get(seen))
+        const props = { 'data-term': term }
+        if (mark && typeof mark.index === 'number') {
+          props['data-idx'] = String(mark.index)
+          if (mark.msgId) props['data-mid'] = mark.msgId
+          if (mark.nodeId) props['data-nid'] = mark.nodeId
+        }
+        next.push(allowWrap && mark ? {
           type: 'element',
           tagName: 'span',
-          properties: { 'data-term': term },
+          properties: props,
           children: [{ type: 'text', value: term }],
         } : { type: 'text', value: term })
         rest = rest.slice(idx + term.length)
@@ -155,11 +161,10 @@ function rehypeHighlightTerms(options) {
   if (marks.length === 0) return () => {}
   const plan = new Map()
   for (const m of marks) {
-    if (typeof m.index !== 'number') { plan.set(m.text, 'all'); continue }
-    if (plan.get(m.text) === 'all') continue
-    const set = plan.get(m.text) || new Set()
-    set.add(m.index)
-    plan.set(m.text, set)
+    let entry = plan.get(m.text)
+    if (!entry) { entry = { all: false, byIndex: new Map() }; plan.set(m.text, entry) }
+    if (typeof m.index === 'number') entry.byIndex.set(m.index, m)
+    else entry.all = true
   }
   const terms = [...plan.keys()].sort((a, b) => b.length - a.length)
   const counters = new Map()
@@ -182,6 +187,14 @@ function rehypeHighlightTerms(options) {
     }
     walk(tree, true)
   }
+}
+
+// 两条高亮记录是否是同一处：有位置就按 (消息, 节点, 序号) 一对一比较，
+// 旧存档没有位置信息时只在同为旧记录之间按词比较，避免误删新标记。
+function sameHighlight(a, b) {
+  if (!a || !b || a.text !== b.text) return false
+  if (b.msgId == null) return a.msgId == null
+  return a.msgId === b.msgId && a.nodeId === b.nodeId && a.index === b.index
 }
 
 // 记录「这一次选中的是第几处」：用选区之前的可见文本里该词出现次数算序号。
@@ -386,7 +399,12 @@ function MarkdownView({ text, highlights, onTermClick }) {
   const marks = useMemo(
     () => (highlights || [])
       .filter(h => h && h.text)
-      .map(h => ({ text: h.text, index: typeof h.index === 'number' ? h.index : null })),
+      .map(h => ({
+        text: h.text,
+        index: typeof h.index === 'number' ? h.index : null,
+        msgId: h.msgId || null,
+        nodeId: h.nodeId || null,
+      })),
     [highlights]
   )
   const rehypePlugins = useMemo(
@@ -396,10 +414,18 @@ function MarkdownView({ text, highlights, onTermClick }) {
 
   const components = useMemo(() => ({
     span: ({ node, children, ...props }) => {
-      const term = node && node.properties ? node.properties['data-term'] : null
+      const p = (node && node.properties) || {}
+      const term = p['data-term']
       if (term) {
+        const idx = p['data-idx']
+        const mark = {
+          text: term,
+          msgId: p['data-mid'] || null,
+          nodeId: p['data-nid'] || null,
+          index: idx === undefined || idx === null || idx === '' ? null : Number(idx),
+        }
         return (
-          <strong className="hl-term" title="点击后可加入大纲或删除标记" onClick={(e) => { e.stopPropagation(); onTermClick && onTermClick(term, e) }}>
+          <strong className="hl-term" title="点击后可加入大纲或删除标记" onClick={(e) => { e.stopPropagation(); onTermClick && onTermClick(mark, e) }}>
             {children}
           </strong>
         )
@@ -1403,7 +1429,7 @@ export default function Home() {
               messages={findMessages(outline, pane.tabId)}
               nodeName={plainName(findNodeName(outline, pane.tabId))}
               highlights={highlights}
-              onTermClick={(term, e) => setTermMenu({ text: term, x: e.clientX, y: e.clientY, parentTabId: pane.tabId })}
+              onTermClick={(mark, e) => setTermMenu({ ...mark, x: e.clientX, y: e.clientY, parentTabId: pane.tabId })}
               onSend={(text) => sendMessage(pane.tabId, text)}
               isPaneDragging={paneDrag?.dragId === pane.id && paneDrag?.active}
               isPaneDropTarget={paneDrag?.active && paneDrag?.overId === pane.id && paneDrag?.dragId !== pane.id}
@@ -1454,7 +1480,7 @@ export default function Home() {
             style={{ padding: '7px 10px', fontSize: '13px', color: '#374151', cursor: 'pointer', borderRadius: '4px' }}
             onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f3f4f6'}
             onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>➕ 加入大纲</div>
-          <div data-testid="hl-remove" onClick={() => { const m = termMenu; setTermMenu(null); setHighlights(prev => prev.filter(h => h.text !== m.text)) }}
+          <div data-testid="hl-remove" onClick={() => { const m = termMenu; setTermMenu(null); setHighlights(prev => prev.filter(h => !sameHighlight(h, m))) }}
             style={{ padding: '7px 10px', fontSize: '13px', color: '#dc2626', cursor: 'pointer', borderRadius: '4px' }}
             onMouseEnter={e => e.currentTarget.style.backgroundColor = '#fef2f2'}
             onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>🗑 删除标记</div>

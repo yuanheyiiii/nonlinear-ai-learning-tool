@@ -582,11 +582,29 @@ test('划词：标点与箭头只高亮选中的那一处', { tag: ['@F-27'] }, 
   await expect(page.locator('.hl-term')).toHaveCount(2)
   expect(await highlightedOrdinals(page, '->')).toEqual([1, 2])
 
+  // 删除也一对一：删掉第一处，另一处保留
+  await page.locator('.hl-term', { hasText: '->' }).first().click()
+  await page.getByTestId('hl-remove').click()
+  await expect(page.locator('.hl-term')).toHaveCount(1)
+  expect(await highlightedOrdinals(page, '->')).toEqual([2])
+
+  // 位置信息随存档保存，刷新后仍只亮那一处
+  await page.waitForTimeout(600)
+  await page.reload()
+  await expect(page.locator('.hl-term')).toHaveCount(1)
+  expect(await highlightedOrdinals(page, '->')).toEqual([2])
+
   // 以标点开头的片段同样精确命中，且不残留 **
   await selectInAnswer(page, '，然后')
   await page.getByTestId('marker-btn').click()
   await expect(page.locator('.hl-term', { hasText: '，然后' })).toHaveCount(1)
   await expect(answer).not.toContainText('**')
+
+  // 删掉「，然后」不影响剩下的箭头
+  await page.locator('.hl-term', { hasText: '，然后' }).click()
+  await page.getByTestId('hl-remove').click()
+  await expect(page.locator('.hl-term')).toHaveCount(1)
+  expect(await highlightedOrdinals(page, '->')).toEqual([2])
 })
 
 test('划词：同一个词重复标记只保留一次', { tag: ['@F-28'] }, async ({ page }) => {
