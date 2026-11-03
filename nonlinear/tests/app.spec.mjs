@@ -564,6 +564,8 @@ test('请求失败：显示错误气泡并区分原因', { tag: ['@F-24'] }, asy
 // ---------------------------------------------------------------- 划词标记
 
 async function selectInAnswer(page, needle, nth = 0) {
+  // 存档是在 useEffect 里恢复的，先等 hydrate 完成，避免还停在示例大纲上
+  await page.waitForFunction(() => document.querySelector('[data-hydrated="true"]'))
   await page.evaluate(({ text, n }) => {
     const host = document.querySelector('[data-testid="msg-ai"]')
     const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT)
@@ -595,6 +597,7 @@ async function selectInAnswer(page, needle, nth = 0) {
 
 // 选中从 a 到 b 的整段（允许跨粗体等行内节点）
 async function selectAcross(page, startNeedle, endNeedle) {
+  await page.waitForFunction(() => document.querySelector('[data-hydrated="true"]'))
   await page.evaluate(({ a, b }) => {
     const host = document.querySelector('[data-testid="msg-ai"]')
     const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT)

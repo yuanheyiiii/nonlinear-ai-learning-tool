@@ -1334,7 +1334,7 @@ export default function Home() {
   }
 
   return (
-    <div style={{ display: 'flex', height: '100vh', backgroundColor: '#f9fafb' }} onMouseDown={handleMouseDown} onMouseUp={handleMouseUp}>
+    <div data-hydrated={hydrated ? 'true' : 'false'} style={{ display: 'flex', height: '100vh', backgroundColor: '#f9fafb' }} onMouseDown={handleMouseDown} onMouseUp={handleMouseUp}>
       <style dangerouslySetInnerHTML={{ __html: GLOBAL_CSS }} />
 
       {/* ===== 左侧大纲 ===== */}
