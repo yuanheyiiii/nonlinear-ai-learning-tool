@@ -29,3 +29,6 @@ Thumbs.db
 npm-debug.log*
 yarn-error.log*
 .deepworks/tmp/
+
+# 会话上传文件（本地临时素材）
+uploads/
