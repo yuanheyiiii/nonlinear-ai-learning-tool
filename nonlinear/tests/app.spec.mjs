@@ -556,6 +556,40 @@ async function selectInAnswer(page, needle, nth = 0) {
   }, { text: needle, n: nth })
 }
 
+// 选中从 a 到 b 的整段（允许跨粗体等行内节点）
+async function selectAcross(page, startNeedle, endNeedle) {
+  await page.evaluate(({ a, b }) => {
+    const host = document.querySelector('[data-testid="msg-ai"]')
+    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT)
+    const nodes = []
+    let n
+    while ((n = walker.nextNode())) nodes.push(n)
+    const full = nodes.map(x => x.data).join('')
+    const s = full.indexOf(a)
+    const e = full.indexOf(b, s) + b.length
+    if (s < 0 || e <= s) throw new Error('选区锚点未找到')
+    const locate = (idx, isEnd) => {
+      let off = 0
+      for (const node of nodes) {
+        const len = node.data.length
+        if (isEnd ? idx <= off + len : idx < off + len) return [node, idx - off]
+        off += len
+      }
+      const last = nodes[nodes.length - 1]
+      return [last, last.data.length]
+    }
+    const [sn, so] = locate(s, false)
+    const [en, eo] = locate(e, true)
+    const range = document.createRange()
+    range.setStart(sn, so)
+    range.setEnd(en, eo)
+    const sel = window.getSelection()
+    sel.removeAllRanges()
+    sel.addRange(range)
+    host.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+  }, { a: startNeedle, b: endNeedle })
+}
+
 // 高亮元素对应的序号：它在整段可见文本里是第几个该词
 async function highlightedOrdinals(page, needle) {
   return page.evaluate((text) => {
@@ -631,6 +665,79 @@ test('划词：标点与箭头只高亮选中的那一处', { tag: ['@F-27'] }, 
   await page.getByTestId('hl-remove').click()
   await expect(page.locator('.hl-term')).toHaveCount(1)
   expect(await highlightedOrdinals(page, '->')).toEqual([2])
+})
+
+test('划词：长选区与跨格式选区都能完整标记', { tag: ['@F-27'] }, async ({ page }) => {
+  const long = '这是一段用于验证字数上限的说明文字，'.repeat(12)
+  const state = {
+    version: 1,
+    outline: [{ id: 'a', name: '长选区', children: [], messages: [{ role: 'ai', text: `这是**重点内容**结尾。${long}完` }] }],
+    openTabs: ['a'],
+    panes: [{ id: 'pane-1', tabId: 'a' }],
+    activePaneId: 'pane-1',
+    splitRatio: 50,
+    highlights: [],
+  }
+  await seed(page, { state })
+  await page.goto('/')
+  const answer = page.getByTestId('msg-ai').first()
+
+  // 跨粗体边界：粗体里的「重点内容」+ 外部的「结尾」
+  await selectAcross(page, '重点内容', '结尾')
+  await page.getByTestId('marker-btn').click()
+  await expect(answer.locator('.hl-term')).toHaveCount(2)
+  await expect(answer.locator('.hl-term').first()).toHaveText('重点内容')
+  await expect(answer.locator('.hl-term').last()).toHaveText('结尾')
+
+  // 点击其中一段，菜单对应整段选区，删除会整组移除
+  await answer.locator('.hl-term').first().click()
+  await expect(page.getByTestId('hl-menu')).toContainText('重点内容结尾')
+  await page.getByTestId('hl-remove').click()
+  await expect(answer.locator('.hl-term')).toHaveCount(0)
+
+  // 长选区（240 字）不受字数限制
+  await selectInAnswer(page, long.slice(0, 240))
+  await page.getByTestId('marker-btn').click()
+  await expect(answer.locator('.hl-term')).toHaveCount(1)
+  await expect(answer.locator('.hl-term')).toHaveText(long.slice(0, 240))
+})
+
+test('划词：四种颜色可选，可换色且刷新后保持', { tag: ['@F-38'] }, async ({ page }) => {
+  const state = {
+    version: 1,
+    outline: [{ id: 'a', name: '颜色', children: [], messages: [{ role: 'ai', text: '甲乙丙丁戊己' }] }],
+    openTabs: ['a'],
+    panes: [{ id: 'pane-1', tabId: 'a' }],
+    activePaneId: 'pane-1',
+    splitRatio: 50,
+    highlights: [],
+  }
+  await seed(page, { state })
+  await page.goto('/')
+  const answer = page.getByTestId('msg-ai').first()
+
+  await selectInAnswer(page, '甲')
+  for (const id of ['marker-btn', 'marker-blue', 'marker-pink', 'marker-green']) {
+    await expect(page.getByTestId(id)).toBeVisible()
+  }
+  await page.getByTestId('marker-btn').click()
+  await selectInAnswer(page, '丁')
+  await page.getByTestId('marker-blue').click()
+
+  await expect(answer.locator('.hl-term[data-color="yellow"]')).toHaveCount(1)
+  await expect(answer.locator('.hl-term[data-color="blue"]')).toHaveCount(1)
+
+  // 点已有高亮换色，不影响另一处
+  await answer.locator('.hl-term[data-color="yellow"]').click()
+  await page.getByTestId('hl-color-green').click()
+  await expect(answer.locator('.hl-term[data-color="yellow"]')).toHaveCount(0)
+  await expect(answer.locator('.hl-term[data-color="green"]')).toHaveCount(1)
+  await expect(answer.locator('.hl-term[data-color="blue"]')).toHaveCount(1)
+
+  await page.waitForTimeout(600)
+  await page.reload()
+  await expect(answer.locator('.hl-term[data-color="green"]')).toHaveCount(1)
+  await expect(answer.locator('.hl-term[data-color="blue"]')).toHaveCount(1)
 })
 
 test('划词：同一个词重复标记只保留一次', { tag: ['@F-28'] }, async ({ page }) => {

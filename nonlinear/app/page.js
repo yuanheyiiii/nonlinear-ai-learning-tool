@@ -43,7 +43,10 @@ const GLOBAL_CSS = `
 .markdown-body th{background:#f9fafb;font-weight:600}
 .markdown-body a{color:#2563eb;text-decoration:underline}
 .hl-term{background:#fef08a;color:#92400e;padding:1px 4px;border-radius:4px;border-bottom:2px dashed #f59e0b;cursor:pointer;font-weight:600}
-.hl-term:hover{background:#fde047}
+.hl-term:hover{filter:brightness(0.96)}
+.hl-term[data-color="blue"]{background:#bfdbfe;color:#1e3a8a;border-bottom-color:#3b82f6}
+.hl-term[data-color="pink"]{background:#fbcfe8;color:#9d174d;border-bottom-color:#ec4899}
+.hl-term[data-color="green"]{background:#bbf7d0;color:#14532d;border-bottom-color:#22c55e}
 `
 
 /* 系统提示词（想改 AI 人设就改这里） */
@@ -135,10 +138,15 @@ function splitTextByTerms(value, terms, counters, plan, allowWrap) {
         const want = plan.get(term)
         const mark = want && (want.all ? { text: term } : want.byIndex.get(seen))
         const props = { 'data-term': term }
-        if (mark && typeof mark.index === 'number') {
-          props['data-idx'] = String(mark.index)
-          if (mark.msgId) props['data-mid'] = mark.msgId
-          if (mark.nodeId) props['data-nid'] = mark.nodeId
+        if (mark) {
+          props['data-label'] = mark.label || term
+          props['data-color'] = mark.color || 'yellow'
+          if (mark.groupId) props['data-hid'] = mark.groupId
+          if (typeof mark.index === 'number') {
+            props['data-idx'] = String(mark.index)
+            if (mark.msgId) props['data-mid'] = mark.msgId
+            if (mark.nodeId) props['data-nid'] = mark.nodeId
+          }
         }
         next.push(allowWrap && mark ? {
           type: 'element',
@@ -189,29 +197,66 @@ function rehypeHighlightTerms(options) {
   }
 }
 
-// 两条高亮记录是否是同一处：有位置就按 (消息, 节点, 序号) 一对一比较，
-// 旧存档没有位置信息时只在同为旧记录之间按词比较，避免误删新标记。
-function sameHighlight(a, b) {
-  if (!a || !b || a.text !== b.text) return false
-  if (b.msgId == null) return a.msgId == null
-  return a.msgId === b.msgId && a.nodeId === b.nodeId && a.index === b.index
+const HIGHLIGHT_COLORS = {
+  yellow: { bg: '#fef08a', border: '#f59e0b', label: '黄' },
+  blue: { bg: '#bfdbfe', border: '#3b82f6', label: '蓝' },
+  pink: { bg: '#fbcfe8', border: '#ec4899', label: '粉' },
+  green: { bg: '#bbf7d0', border: '#22c55e', label: '绿' },
 }
 
-// 记录「这一次选中的是第几处」：用选区之前的可见文本里该词出现次数算序号。
-// 与渲染时的计数规则一致（纯文本节点、按出现顺序），所以标哪亮哪。
-function resolveSelectionCtx(range, text) {
+// 两条高亮记录是否是同一处：新记录按分组（一次划词可能切成多段），
+// 旧记录按 (消息, 节点, 序号) 一对一，最老的按词。
+function sameHighlight(a, b) {
+  if (!a || !b) return false
+  const at = a.display || a.text
+  const bt = b.display || b.text
+  if (at !== bt) return false
+  if (b.groupId) return a.groupId === b.groupId
+  if (b.msgId != null) {
+    return a.msgId === b.msgId && a.nodeId === b.nodeId && a.index === b.index && a.text === b.text
+  }
+  return a.msgId == null
+}
+
+// 一次划词可能跨越多个文本节点（粗体、行内代码、换行），按节点切成若干片段，
+// 每段记录它在整条消息里的出现序号。这样不限字数，也不必整段落在同一个节点里。
+function resolveSelectionCtx(range) {
   try {
     const startNode = range.startContainer
     const startEl = startNode.nodeType === 1 ? startNode : startNode.parentElement
     const host = startEl && startEl.closest('[data-msg-id]')
     if (!host) return null
+    const full = host.textContent || ''
     const pre = document.createRange()
     pre.setStart(host, 0)
     pre.setEnd(range.startContainer, range.startOffset)
+    const base = pre.toString().length
+    const total = range.toString().length
+    if (total <= 0) return null
+
+    const fragments = []
+    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT)
+    let node
+    let offset = 0
+    while ((node = walker.nextNode())) {
+      const len = node.data.length
+      const nodeStart = offset
+      offset += len
+      const from = Math.max(nodeStart, base)
+      const to = Math.min(nodeStart + len, base + total)
+      if (from >= to) continue
+      const raw = node.data.slice(from - nodeStart, to - nodeStart)
+      const piece = raw.trim()
+      if (!piece) continue
+      const lead = raw.length - raw.trimStart().length
+      const before = full.slice(0, from + lead)
+      fragments.push({ text: piece, index: before.split(piece).length - 1 })
+    }
+    if (fragments.length === 0) return null
     return {
       msgId: host.getAttribute('data-msg-id'),
       nodeId: host.getAttribute('data-node-id'),
-      index: pre.toString().split(text).length - 1,
+      fragments,
     }
   } catch (err) {
     return null
@@ -404,6 +449,9 @@ function MarkdownView({ text, highlights, onTermClick }) {
         index: typeof h.index === 'number' ? h.index : null,
         msgId: h.msgId || null,
         nodeId: h.nodeId || null,
+        color: h.color || 'yellow',
+        groupId: h.groupId || null,
+        label: h.display || h.text,
       })),
     [highlights]
   )
@@ -419,13 +467,16 @@ function MarkdownView({ text, highlights, onTermClick }) {
       if (term) {
         const idx = p['data-idx']
         const mark = {
-          text: term,
+          text: p['data-label'] || term,
+          term,
+          groupId: p['data-hid'] || null,
           msgId: p['data-mid'] || null,
           nodeId: p['data-nid'] || null,
           index: idx === undefined || idx === null || idx === '' ? null : Number(idx),
+          color: p['data-color'] || 'yellow',
         }
         return (
-          <strong className="hl-term" title="点击后可加入大纲或删除标记" onClick={(e) => { e.stopPropagation(); onTermClick && onTermClick(mark, e) }}>
+          <strong className="hl-term" data-color={mark.color} title="点击后可加入大纲、换色或删除标记" onClick={(e) => { e.stopPropagation(); onTermClick && onTermClick(mark, e) }}>
             {children}
           </strong>
         )
@@ -896,7 +947,7 @@ export default function Home() {
       const range = sel.getRangeAt(0)
       const rect = range.getBoundingClientRect()
       setSelectedText(text)
-      setSelectionCtx(resolveSelectionCtx(range, text))
+      setSelectionCtx(resolveSelectionCtx(range))
       setMarkerPos({ x: rect.left + rect.width / 2, y: rect.top - 10 })
     } else { setMarkerPos(null); setSelectionCtx(null) }
   }
@@ -905,14 +956,34 @@ export default function Home() {
     if (!e.target.closest('.marker-btn')) { setMarkerPos(null); setSelectionCtx(null) }
   }
 
-  function markText() {
+  function markText(color = 'yellow') {
     if (!selectedText) return
     const ctx = selectionCtx
-    const exists = ctx
-      ? highlights.some(h => h.text === selectedText && h.msgId === ctx.msgId && h.nodeId === ctx.nodeId && h.index === ctx.index)
-      : highlights.some(h => h.text === selectedText && !h.msgId)
-    if (!exists) {
-      setHighlights([...highlights, ctx ? { text: selectedText, ...ctx } : { text: selectedText }])
+    if (!ctx) {
+      // 没有消息上下文（理论上不会发生）：退化为按词标记
+      if (!highlights.some(h => h.text === selectedText && !h.msgId)) {
+        setHighlights([...highlights, { text: selectedText, color }])
+      }
+    } else {
+      const first = ctx.fragments[0]
+      const hit = highlights.find(h => h.msgId === ctx.msgId && h.nodeId === ctx.nodeId && h.index === first.index && h.text === first.text)
+      if (hit) {
+        // 同一处再次标记 = 换色，不重复添加
+        const gid = hit.groupId
+        setHighlights(prev => prev.map(h => ((gid ? h.groupId === gid : sameHighlight(h, hit)) ? { ...h, color } : h)))
+      } else {
+        const groupId = 'hg' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+        const records = ctx.fragments.map(f => ({
+          text: f.text,
+          display: selectedText,
+          groupId,
+          msgId: ctx.msgId,
+          nodeId: ctx.nodeId,
+          index: f.index,
+          color,
+        }))
+        setHighlights([...highlights, ...records])
+      }
     }
     setMarkerPos(null); setSelectionCtx(null); window.getSelection().removeAllRanges()
   }
@@ -1458,9 +1529,13 @@ export default function Home() {
 
       {/* 划词「标记」按钮 */}
       {markerPos && (
-        <button className="marker-btn" data-testid="marker-btn" onClick={markText} style={{ position: 'fixed', left: markerPos.x, top: markerPos.y, transform: 'translate(-50%, -100%)', backgroundColor: '#7c3aed', color: 'white', border: 'none', borderRadius: '8px', padding: '6px 12px', fontSize: '12px', fontWeight: '600', cursor: 'pointer', boxShadow: '0 2px 8px rgba(124,58,237,0.4)', zIndex: 999 }}>
-          🏷️ 标记
-        </button>
+        <div className="marker-btn" style={{ position: 'fixed', left: Math.max(72, Math.min(markerPos.x, window.innerWidth - 72)), top: markerPos.y, transform: 'translate(-50%, -100%)', display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '999px', padding: '4px 7px', boxShadow: '0 3px 10px rgba(0,0,0,0.16)', zIndex: 999 }}>
+          <span style={{ fontSize: '11px', color: '#6b7280', marginRight: '1px' }}>🏷️</span>
+          {Object.entries(HIGHLIGHT_COLORS).map(([key, c], i) => (
+            <button key={key} data-testid={i === 0 ? 'marker-btn' : 'marker-' + key} title={'标' + c.label} aria-label={'标' + c.label} onClick={() => markText(key)}
+              style={{ width: '18px', height: '18px', borderRadius: '50%', border: '2px solid ' + c.border, backgroundColor: c.bg, cursor: 'pointer', padding: 0 }} />
+          ))}
+        </div>
       )}
 
       {/* 高亮词操作菜单 */}
@@ -1475,6 +1550,18 @@ export default function Home() {
           }}>
           <div style={{ padding: '4px 10px 6px', fontSize: '11px', color: '#9ca3af', borderBottom: '1px solid #f3f4f6', marginBottom: '4px', maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             「{termMenu.text}」
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '2px 10px 8px' }}>
+            <span style={{ fontSize: '11px', color: '#9ca3af' }}>颜色</span>
+            {Object.entries(HIGHLIGHT_COLORS).map(([key, c]) => (
+              <span key={key} data-testid={'hl-color-' + key} title={'改为' + c.label + '色'}
+                onClick={() => { const m = termMenu; setTermMenu(null); setHighlights(prev => prev.map(h => (sameHighlight(h, m) ? { ...h, color: key } : h))) }}
+                style={{
+                  width: '16px', height: '16px', borderRadius: '50%', cursor: 'pointer',
+                  backgroundColor: c.bg, border: '2px solid ' + c.border,
+                  boxShadow: termMenu.color === key ? '0 0 0 2px #111827' : 'none',
+                }} />
+            ))}
           </div>
           <div data-testid="hl-add" onClick={() => { const m = termMenu; setTermMenu(null); addChildToNode(m.parentTabId, m.text) }}
             style={{ padding: '7px 10px', fontSize: '13px', color: '#374151', cursor: 'pointer', borderRadius: '4px' }}

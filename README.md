@@ -57,7 +57,7 @@ npm run dev -- -p 3001
 
 ```bash
 cd nonlinear
-npm test               # 功能清单校验 + 37 条端到端测试（约 35 秒）
+npm test               # 功能清单校验 + 39 条端到端测试（约 35 秒）
 npm run test:features  # 只校验「功能清单 ↔ 测试标签」是否一一对应
 npm run test:only      # 只跑测试
 npm run test:headed    # 带界面，能看见每一步操作
@@ -66,7 +66,7 @@ npm run test:ui        # Playwright 交互式调试面板
 
 ### 功能有编号，测试必须绑上
 
-[docs/功能规格.md](docs/功能规格.md) 是功能的**单一事实来源**，当前登记 37 项功能，每项有唯一编号 `F-xx`。
+[docs/功能规格.md](docs/功能规格.md) 是功能的**单一事实来源**，当前登记 38 项功能，每项有唯一编号 `F-xx`。
 
 测试用标签绑定功能：
 
