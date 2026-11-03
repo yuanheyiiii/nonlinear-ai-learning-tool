@@ -62,9 +62,16 @@ const SYSTEM_PROMPT = `你是"非线性 AI 学习工具"的内置导师，基于
 【重要】必须使用 Markdown 格式输出：用 ## / ### 做标题，- 做列表，**加粗**标注关键术语，需要对比时用表格。
 用户用中文提问就用中文回答，用英文就用英文回答。`
 
+const SEARCH_PAGE_SIZE = 20
+
 /* ============================================================
    工具函数（模块级）
    ============================================================ */
+function displayPathName(name) {
+  const clean = plainName(name).replace(/^[\p{Extended_Pictographic}\uFE0F\s]+/u, '')
+  return clean || plainName(name)
+}
+
 function plainName(name) {
   return String(name || '').replace('✨ ', '').trim()
 }
@@ -376,9 +383,13 @@ export default function Home() {
   const [collapsedIds, setCollapsedIds] = useState([])
   // 搜索：输入即查，命中的聊天记录定位后短暂高亮
   const [searchQuery, setSearchQuery] = useState('')
+  const [searchLimit, setSearchLimit] = useState(SEARCH_PAGE_SIZE)
+  const [searchScroll, setSearchScroll] = useState({ top: 0, height: 1, view: 1 })
   const [focusMsg, setFocusMsg] = useState(null)
   const searchInputRef = useRef(null)
   const searchResults = useMemo(() => searchOutline(outline, searchQuery), [outline, searchQuery])
+  const visibleResults = useMemo(() => searchResults.slice(0, searchLimit), [searchResults, searchLimit])
+  const isSearching = searchQuery.trim().length > 0
   const [markerPos, setMarkerPos] = useState(null)
   const [selectedText, setSelectedText] = useState('')
 
@@ -787,11 +798,18 @@ export default function Home() {
     })
   }
 
+  // 每次改关键词都回到第一页、回到顶部，避免停留在上一次的浏览位置
+  function changeSearchQuery(value) {
+    setSearchQuery(value)
+    setSearchLimit(SEARCH_PAGE_SIZE)
+    setSearchScroll({ top: 0, height: 1, view: 1 })
+  }
+
   function jumpToSearchResult(result) {
     expandAncestors(result.nodeId)
     openInPane(result.nodeId)
     if (result.msgId) setFocusMsg({ id: result.msgId, ticket: Date.now() })
-    setSearchQuery('')
+    changeSearchQuery('')
     // 结果可能落在很长的树里：把对应行滚进视野
     setTimeout(() => {
       const row = document.querySelector(`[data-testid="outline-node"][data-node-id="${result.nodeId}"]`)
@@ -1025,74 +1043,120 @@ export default function Home() {
           </div>
         ) : (
         <>
-        <div style={{ padding: '16px 8px', overflowY: 'auto', flex: 1 }}>
+        <>
+        <div style={{ padding: '16px 8px 0', flexShrink: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', paddingLeft: '8px' }}>
             <h2 style={{ fontSize: '12px', fontWeight: 'bold', color: '#6b7280', margin: 0, letterSpacing: '0.05em' }}>学习大纲</h2>
             <button data-testid="sidebar-collapse" onClick={() => setOutlineCollapsed(true)} title="折叠大纲"
               style={{ width: '22px', height: '22px', padding: 0, border: '1px solid #e5e7eb', borderRadius: '6px', backgroundColor: 'white', color: '#6b7280', fontSize: '12px', lineHeight: 1, cursor: 'pointer' }}>«</button>
           </div>
 
-          {/* 搜索：节点名称 + 聊天记录 */}
-          <div style={{ marginBottom: '12px', paddingLeft: '8px', paddingRight: '8px' }}>
+          {/* 搜索框：节点名称 + 聊天记录 */}
+          <div style={{ paddingLeft: '8px', paddingRight: '8px', marginBottom: '12px' }}>
             <div style={{ position: 'relative' }}>
               <input ref={searchInputRef} data-testid="search-input" value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
+                onChange={e => changeSearchQuery(e.target.value)}
                 onKeyDown={e => {
-                  if (e.key === 'Escape') { e.preventDefault(); setSearchQuery('') }
+                  if (e.key === 'Escape') { e.preventDefault(); changeSearchQuery('') }
                   if (e.key === 'Enter' && searchResults.length > 0) { e.preventDefault(); jumpToSearchResult(searchResults[0]) }
                 }}
                 placeholder="搜索节点或聊天记录…"
                 style={{ width: '100%', boxSizing: 'border-box', border: '1px solid #e5e7eb', borderRadius: '8px', padding: '6px 26px 6px 10px', fontSize: '12px', color: '#1f2937', backgroundColor: '#f9fafb', outline: 'none' }} />
               {searchQuery ? (
-                <span data-testid="search-clear" onClick={() => setSearchQuery('')} title="清空搜索"
+                <span data-testid="search-clear" onClick={() => changeSearchQuery('')} title="清空搜索"
                   style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', color: '#9ca3af', fontSize: '11px', cursor: 'pointer' }}>✕</span>
               ) : (
                 <span style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', color: '#cbd5e1', fontSize: '10px' }}>⌘K</span>
               )}
             </div>
-            {searchQuery.trim() && (
-              <div data-testid="search-results" style={{ marginTop: '6px', maxHeight: '240px', overflowY: 'auto', border: '1px solid #e5e7eb', borderRadius: '8px', backgroundColor: 'white' }}>
-                {searchResults.length === 0 ? (
-                  <div data-testid="search-empty" style={{ padding: '10px', fontSize: '11px', color: '#9ca3af', textAlign: 'center' }}>没有匹配的内容</div>
-                ) : (
-                  <>
-                    <div data-testid="search-count" style={{ padding: '6px 10px 4px', fontSize: '10px', color: '#9ca3af' }}>找到 {searchResults.length} 条</div>
-                    {searchResults.map(r => (
-                      <div key={r.key} data-testid="search-result" data-result-type={r.type} data-node-name={r.path[r.path.length - 1]}
-                        onClick={() => jumpToSearchResult(r)}
-                        style={{ padding: '6px 10px', cursor: 'pointer', borderTop: '1px solid #f3f4f6' }}
-                        onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f9fafb'}
-                        onMouseLeave={e => e.currentTarget.style.backgroundColor = 'white'}>
-                        <div style={{ fontSize: '11px', color: '#374151', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          <span style={{ marginRight: '4px' }}>{r.type === 'node' ? '📄' : r.role === 'user' ? '🙋' : '🤖'}</span>
-                          <span style={{ color: '#6b7280' }}>{r.path.slice(0, -1).map(x => plainName(x) + ' / ').join('')}</span>
-                          <span style={{ fontWeight: 600 }}>{r.path[r.path.length - 1]}</span>
-                        </div>
-                        {r.snippet && (
-                          <div style={{ fontSize: '11px', color: '#9ca3af', lineHeight: 1.5, marginTop: '2px', wordBreak: 'break-word' }}>
-                            {splitByKeyword(r.snippet, searchQuery).map((part, i) => part.hit
-                              ? <mark key={i} style={{ backgroundColor: '#fef08a', color: '#92400e', padding: '0 1px', borderRadius: '2px' }}>{part.text}</mark>
-                              : <span key={i}>{part.text}</span>)}
-                          </div>
-                        )}
+          </div>
+        </div>
+
+        {isSearching ? (
+          /* 搜索层：独占侧栏剩余高度，不再把提纲往下挤 */
+          <div data-testid="search-panel" style={{
+            flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
+            margin: '0 8px 12px', border: '1px solid #e5e7eb', borderRadius: '8px',
+            backgroundColor: 'white', overflow: 'hidden'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '7px 10px', backgroundColor: '#f9fafb', borderBottom: '1px solid #f3f4f6', flexShrink: 0 }}>
+              <div style={{ fontSize: '11px', color: '#6b7280' }}>
+                <span style={{ fontWeight: 600, color: '#374151' }}>搜索结果</span>
+                <span data-testid="search-count" style={{ marginLeft: '6px' }}>{searchResults.length} 条</span>
+                {searchResults.length > 0 && <span data-testid="search-shown" style={{ marginLeft: '4px', color: '#9ca3af' }}>· 已显示 {visibleResults.length}</span>}
+              </div>
+              <button data-testid="search-back" onClick={() => changeSearchQuery('')} title="返回大纲"
+                style={{ padding: 0, width: '18px', height: '18px', border: 'none', borderRadius: '4px', backgroundColor: 'transparent', color: '#9ca3af', fontSize: '11px', cursor: 'pointer' }}>✕</button>
+            </div>
+
+            {searchResults.length === 0 ? (
+              <div data-testid="search-empty" style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '11px', color: '#9ca3af' }}>没有匹配的内容</div>
+            ) : (
+              <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
+                <div data-testid="search-results" onScroll={e => {
+                  const el = e.currentTarget
+                  setSearchScroll({ top: el.scrollTop, height: el.scrollHeight, view: el.clientHeight })
+                }} style={{ flex: 1, minWidth: 0, overflowY: 'auto', overscrollBehavior: 'contain' }}>
+                  {visibleResults.map(r => (
+                    <div key={r.key} data-testid="search-result" data-result-type={r.type} data-node-name={r.path[r.path.length - 1]}
+                      onClick={() => jumpToSearchResult(r)}
+                      style={{ padding: '6px 10px', cursor: 'pointer', borderBottom: '1px solid #f3f4f6' }}
+                      onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f9fafb'}
+                      onMouseLeave={e => e.currentTarget.style.backgroundColor = 'white'}>
+                      <div style={{ fontSize: '11px', color: '#374151', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <span style={{ marginRight: '4px' }}>{r.type === 'node' ? '📄' : r.role === 'user' ? '🙋' : '🤖'}</span>
+                        <span style={{ color: '#6b7280' }}>{r.path.slice(0, -1).map(x => displayPathName(x) + ' / ').join('')}</span>
+                        <span style={{ fontWeight: 600 }}>{displayPathName(r.path[r.path.length - 1])}</span>
                       </div>
-                    ))}
-                  </>
-                )}
+                      {r.snippet && (
+                        <div style={{ fontSize: '11px', color: '#9ca3af', lineHeight: 1.5, marginTop: '2px', wordBreak: 'break-word' }}>
+                          {splitByKeyword(r.snippet, searchQuery).map((part, i) => part.hit
+                            ? <mark key={i} style={{ backgroundColor: '#fef08a', color: '#92400e', padding: '0 1px', borderRadius: '2px' }}>{part.text}</mark>
+                            : <span key={i}>{part.text}</span>)}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  {visibleResults.length < searchResults.length && (
+                    <button data-testid="search-more" onClick={() => setSearchLimit(n => n + SEARCH_PAGE_SIZE)}
+                      style={{ display: 'block', width: '100%', padding: '8px 10px', border: 'none', borderTop: '1px solid #f3f4f6', backgroundColor: '#fafafa', color: '#2563eb', fontSize: '11px', cursor: 'pointer' }}>
+                      加载更多（还有 {searchResults.length - visibleResults.length} 条）
+                    </button>
+                  )}
+                </div>
+
+                {/* 右侧竖向进度条：滑块表示当前滚动位置，长高度按可视比例 */}
+                <div data-testid="search-progress" style={{ width: '10px', flexShrink: 0, backgroundColor: '#eef2f7', borderLeft: '1px solid #f1f5f9', position: 'relative' }}>
+                  {(() => {
+                    const { top, height, view } = searchScroll
+                    const scrollable = height > view + 1
+                    const thumbH = scrollable ? Math.max(14, (view / height) * view) : view
+                    const maxTop = scrollable ? view - thumbH : 0
+                    const thumbTop = scrollable ? (top / (height - view)) * maxTop : 0
+                    return <div style={{
+                      position: 'absolute', left: '2px', right: '2px', top: `${thumbTop}px`, height: `${Math.max(18, thumbH)}px`,
+                      borderRadius: '3px', backgroundColor: scrollable ? '#94a3b8' : '#dde3ea'
+                    }} />
+                  })()}
+                </div>
               </div>
             )}
           </div>
-          <OutlineTree
-            nodes={outline} activeId={panes.find(p => p.id === activePaneId)?.tabId}
-            onSelect={(nid) => openInPane(nid)}
-            onRightClick={handleRightClick} renamingId={renamingId} renameValue={renameValue}
-            setRenameValue={setRenameValue} renameInputRef={renameInputRef}
-            confirmRename={confirmRename} startRename={startRename}
-            dragState={dragState} isDragging={isDragging}
-            onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDragOver={handleDragOver}
-            collapsedIds={collapsedIds} onToggleCollapse={toggleCollapse}
-          />
-        </div>
+        ) : (
+          <div style={{ padding: '4px 8px 16px', overflowY: 'auto', flex: 1 }}>
+            <OutlineTree
+              nodes={outline} activeId={panes.find(p => p.id === activePaneId)?.tabId}
+              onSelect={(nid) => openInPane(nid)}
+              onRightClick={handleRightClick} renamingId={renamingId} renameValue={renameValue}
+              setRenameValue={setRenameValue} renameInputRef={renameInputRef}
+              confirmRename={confirmRename} startRename={startRename}
+              dragState={dragState} isDragging={isDragging}
+              onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDragOver={handleDragOver}
+              collapsedIds={collapsedIds} onToggleCollapse={toggleCollapse}
+            />
+          </div>
+        )}
+        </>
         <div style={{ padding: '12px 8px', borderTop: '1px solid #e5e7eb', display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <button onClick={() => setShowSettings(true)} style={{
             width: '100%', padding: '9px 16px', backgroundColor: apiKey ? '#ecfdf5' : '#fef2f2',

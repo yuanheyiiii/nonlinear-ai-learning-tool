@@ -705,3 +705,44 @@ test('搜索：可查节点名称与聊天记录并定位', { tag: ['@F-33'] }, 
   await page.keyboard.press('Control+k')
   await expect(input).toBeFocused()
 })
+
+// ---------------------------------------------------------------- 搜索分层与分页
+
+test('搜索：结果独占一层并分页加载，不挤压大纲', { tag: ['@F-34'] }, async ({ page }) => {
+  const messages = Array.from({ length: 45 }, (_, i) => ({
+    role: i % 2 ? 'ai' : 'user',
+    text: `第 ${i + 1} 条 密集采样 记录，用来验证分页。`,
+  }))
+  await seed(page, { state: {
+    version: 1,
+    outline: [
+      { id: '1', name: '大节点', children: [], messages: [] },
+      { id: '2', name: '高斯过程', children: [], messages },
+    ],
+    openTabs: ['1'], panes: [{ id: 'p1', tabId: '1' }], activePaneId: 'p1', splitRatio: 0.5,
+    highlights: [], outlineWidth: 280, outlineCollapsed: false, collapsedIds: [],
+  }})
+  await page.goto('/')
+  await expect(node(page, '大节点')).toHaveCount(1)
+
+  await page.getByTestId('search-input').fill('密集采样')
+  await expect(page.getByTestId('search-panel')).toBeVisible()
+  // 搜索层出现时提纲整体让位，不再被结果往下挤
+  await expect(page.locator('[data-testid="outline-node"]')).toHaveCount(0)
+  const box = await page.getByTestId('search-panel').boundingBox()
+  expect(box.height).toBeGreaterThan(300)
+
+  await expect(page.getByTestId('search-count')).toContainText('45')
+  await expect(page.getByTestId('search-result')).toHaveCount(20)
+  await expect(page.getByTestId('search-progress')).toBeVisible()
+
+  await page.getByTestId('search-more').click()
+  await expect(page.getByTestId('search-result')).toHaveCount(40)
+  await page.getByTestId('search-more').click()
+  await expect(page.getByTestId('search-result')).toHaveCount(45)
+  await expect(page.getByTestId('search-more')).toHaveCount(0)
+
+  await page.getByTestId('search-back').click()
+  await expect(node(page, '大节点')).toHaveCount(1)
+  await expect(page.getByTestId('search-input')).toHaveValue('')
+})
