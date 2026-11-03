@@ -118,7 +118,9 @@ function nodeToText(node) {
 // 于是正文里残留字面 **，而上下文恰好合法的其他出现处反而被渲染成高亮。
 const HIGHLIGHT_SKIP_TAGS = new Set(['code', 'pre', 'script', 'style'])
 
-function splitTextByTerms(value, terms) {
+// 只切出「被标记的那一处」：marks = [{ text, index }]，index 是该词在本条消息
+// 可见文本里的序号；index 为 null 时退化为标记全部出现（兼容旧存档）。
+function splitTextByTerms(value, terms, counters, plan, allowWrap) {
   let parts = [{ type: 'text', value }]
   for (const term of terms) {
     const next = []
@@ -128,12 +130,16 @@ function splitTextByTerms(value, terms) {
       let idx = rest.indexOf(term)
       while (idx !== -1) {
         if (idx > 0) next.push({ type: 'text', value: rest.slice(0, idx) })
-        next.push({
+        const seen = counters.get(term) || 0
+        counters.set(term, seen + 1)
+        const want = plan.get(term)
+        const hit = allowWrap && (want === 'all' || (want && want.has(seen)))
+        next.push(hit ? {
           type: 'element',
           tagName: 'span',
           properties: { 'data-term': term },
           children: [{ type: 'text', value: term }],
-        })
+        } : { type: 'text', value: term })
         rest = rest.slice(idx + term.length)
         idx = rest.indexOf(term)
       }
@@ -145,27 +151,57 @@ function splitTextByTerms(value, terms) {
 }
 
 function rehypeHighlightTerms(options) {
-  const raw = (options && options.terms) || []
-  const terms = [...new Set(raw)].filter(Boolean).sort((a, b) => b.length - a.length)
+  const marks = ((options && options.marks) || []).filter(m => m && m.text)
+  if (marks.length === 0) return () => {}
+  const plan = new Map()
+  for (const m of marks) {
+    if (typeof m.index !== 'number') { plan.set(m.text, 'all'); continue }
+    if (plan.get(m.text) === 'all') continue
+    const set = plan.get(m.text) || new Set()
+    set.add(m.index)
+    plan.set(m.text, set)
+  }
+  const terms = [...plan.keys()].sort((a, b) => b.length - a.length)
+  const counters = new Map()
+
   return (tree) => {
-    if (terms.length === 0) return
-    const walk = (node) => {
+    const walk = (node, allowWrap) => {
       if (!node.children) return
-      if (node.tagName && HIGHLIGHT_SKIP_TAGS.has(node.tagName)) return
       const cls = node.properties && Array.isArray(node.properties.className) ? node.properties.className.join(' ') : ''
-      // 数学公式里切文本会破坏排版，整套跳过
-      if (/(^|\s)(math|katex)/.test(cls)) return
+      const skip = (node.tagName && HIGHLIGHT_SKIP_TAGS.has(node.tagName)) || /(^|\s)(math|katex)/.test(cls)
+      const childWrap = allowWrap && !skip
       const next = []
       for (const child of node.children) {
-        if (child.type === 'text') next.push(...splitTextByTerms(child.value, terms))
+        if (child.type === 'text') next.push(...splitTextByTerms(child.value, terms, counters, plan, childWrap))
         else {
-          walk(child)
+          walk(child, childWrap)
           next.push(child)
         }
       }
       node.children = next
     }
-    walk(tree)
+    walk(tree, true)
+  }
+}
+
+// 记录「这一次选中的是第几处」：用选区之前的可见文本里该词出现次数算序号。
+// 与渲染时的计数规则一致（纯文本节点、按出现顺序），所以标哪亮哪。
+function resolveSelectionCtx(range, text) {
+  try {
+    const startNode = range.startContainer
+    const startEl = startNode.nodeType === 1 ? startNode : startNode.parentElement
+    const host = startEl && startEl.closest('[data-msg-id]')
+    if (!host) return null
+    const pre = document.createRange()
+    pre.setStart(host, 0)
+    pre.setEnd(range.startContainer, range.startOffset)
+    return {
+      msgId: host.getAttribute('data-msg-id'),
+      nodeId: host.getAttribute('data-node-id'),
+      index: pre.toString().split(text).length - 1,
+    }
+  } catch (err) {
+    return null
   }
 }
 
@@ -347,13 +383,15 @@ async function streamChat(messages, apiKey, onDelta, config = DEFAULT_LLM_CONFIG
    Markdown 视图组件（方案二：自定义 strong 渲染器）
    ============================================================ */
 function MarkdownView({ text, highlights, onTermClick }) {
-  const terms = useMemo(
-    () => [...new Set((highlights || []).map(h => h.text))].filter(Boolean),
+  const marks = useMemo(
+    () => (highlights || [])
+      .filter(h => h && h.text)
+      .map(h => ({ text: h.text, index: typeof h.index === 'number' ? h.index : null })),
     [highlights]
   )
   const rehypePlugins = useMemo(
-    () => (terms.length > 0 ? [[rehypeHighlightTerms, { terms }]] : []),
-    [terms]
+    () => (marks.length > 0 ? [[rehypeHighlightTerms, { marks }]] : []),
+    [marks]
   )
 
   const components = useMemo(() => ({
@@ -497,6 +535,7 @@ export default function Home() {
   const isSearching = searchQuery.trim().length > 0
   const [markerPos, setMarkerPos] = useState(null)
   const [selectedText, setSelectedText] = useState('')
+  const [selectionCtx, setSelectionCtx] = useState(null)
 
   // ===== 右键菜单 / 查重弹窗 / 知识图谱 =====
   const [contextMenu, setContextMenu] = useState(null)
@@ -828,23 +867,28 @@ export default function Home() {
     const sel = window.getSelection()
     const text = sel.toString().trim()
     if (text.length > 0) {
-      const rect = sel.getRangeAt(0).getBoundingClientRect()
+      const range = sel.getRangeAt(0)
+      const rect = range.getBoundingClientRect()
       setSelectedText(text)
+      setSelectionCtx(resolveSelectionCtx(range, text))
       setMarkerPos({ x: rect.left + rect.width / 2, y: rect.top - 10 })
-    } else setMarkerPos(null)
+    } else { setMarkerPos(null); setSelectionCtx(null) }
   }
 
   function handleMouseDown(e) {
-    if (!e.target.closest('.marker-btn')) setMarkerPos(null)
+    if (!e.target.closest('.marker-btn')) { setMarkerPos(null); setSelectionCtx(null) }
   }
 
   function markText() {
     if (!selectedText) return
-    if (highlights.some(h => h.text === selectedText)) {
-      setMarkerPos(null); window.getSelection().removeAllRanges(); return
+    const ctx = selectionCtx
+    const exists = ctx
+      ? highlights.some(h => h.text === selectedText && h.msgId === ctx.msgId && h.nodeId === ctx.nodeId && h.index === ctx.index)
+      : highlights.some(h => h.text === selectedText && !h.msgId)
+    if (!exists) {
+      setHighlights([...highlights, ctx ? { text: selectedText, ...ctx } : { text: selectedText }])
     }
-    setHighlights([...highlights, { text: selectedText }])
-    setMarkerPos(null); window.getSelection().removeAllRanges()
+    setMarkerPos(null); setSelectionCtx(null); window.getSelection().removeAllRanges()
   }
 
   // ===== 查重 / 唯一命名 =====
@@ -1602,13 +1646,16 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
         ) : messages.length === 0 ? (
           <div style={{ textAlign: 'center', color: '#9ca3af', fontSize: '13px', marginTop: '40px' }}>还没有对话，在下方提问开始学习 🎓</div>
         ) : (
-          messages.map((msg, i) => (
-            <div key={i} data-testid={msg.role === 'user' ? 'msg-user' : 'msg-ai'} data-msg-id={msg.id || ('i' + i)}
-              data-focus={focusMsgId && focusMsgId === (msg.id || ('i' + i)) ? 'true' : undefined}
+          messages.map((msg, i) => {
+            const mid = msg.id || ('i' + i)
+            const marks = (highlights || []).filter(h => !h.msgId || (h.msgId === mid && (!h.nodeId || h.nodeId === pane.tabId)))
+            return (
+            <div key={i} data-testid={msg.role === 'user' ? 'msg-user' : 'msg-ai'} data-msg-id={mid} data-node-id={pane.tabId}
+              data-focus={focusMsgId && focusMsgId === mid ? 'true' : undefined}
               style={{
                 display: 'flex', justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start', marginBottom: '14px',
                 borderRadius: '12px', transition: 'box-shadow 0.2s',
-                boxShadow: focusMsgId && focusMsgId === (msg.id || ('i' + i)) ? '0 0 0 3px #fbbf24' : 'none',
+                boxShadow: focusMsgId === mid ? '0 0 0 3px #fbbf24' : 'none',
               }}>
               <div style={{
                 backgroundColor: msg.role === 'user' ? '#2563eb' : (msg.error ? '#fef2f2' : 'white'),
@@ -1622,11 +1669,12 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
                 {msg.loading ? (
                   <span style={{ color: '#6b7280' }}>⏳ AI 正在思考...</span>
                 ) : msg.role === 'ai' ? (
-                  <MarkdownView text={msg.text} highlights={highlights} onTermClick={onTermClick} />
+                  <MarkdownView text={msg.text} highlights={marks} onTermClick={onTermClick} />
                 ) : msg.text}
               </div>
             </div>
-          ))
+            )
+          })
         )}
       </div>
 

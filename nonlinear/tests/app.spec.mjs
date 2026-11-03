@@ -500,24 +500,46 @@ test('请求失败：显示错误气泡', { tag: ['@F-24'] }, async ({ page }) =
 
 // ---------------------------------------------------------------- 划词标记
 
-async function selectInAnswer(page, needle) {
-  await page.evaluate((text) => {
+async function selectInAnswer(page, needle, nth = 0) {
+  await page.evaluate(({ text, n }) => {
     const host = document.querySelector('[data-testid="msg-ai"]')
     const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT)
     let node
+    let seen = 0
     while ((node = walker.nextNode())) {
-      const idx = node.textContent.indexOf(text)
-      if (idx === -1) continue
-      const range = document.createRange()
-      range.setStart(node, idx)
-      range.setEnd(node, idx + text.length)
-      const sel = window.getSelection()
-      sel.removeAllRanges()
-      sel.addRange(range)
-      host.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
-      return
+      const content = node.textContent
+      let from = 0
+      while (true) {
+        const idx = content.indexOf(text, from)
+        if (idx === -1) break
+        if (seen === n) {
+          const range = document.createRange()
+          range.setStart(node, idx)
+          range.setEnd(node, idx + text.length)
+          const sel = window.getSelection()
+          sel.removeAllRanges()
+          sel.addRange(range)
+          host.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+          return
+        }
+        seen++
+        from = idx + text.length
+      }
     }
-    throw new Error(`回答里找不到「${text}」`)
+    throw new Error(`回答里找不到第 ${n + 1} 个「${text}」`)
+  }, { text: needle, n: nth })
+}
+
+// 高亮元素对应的序号：它在整段可见文本里是第几个该词
+async function highlightedOrdinals(page, needle) {
+  return page.evaluate((text) => {
+    const root = document.querySelector('[data-testid="msg-ai"] .markdown-body')
+    return [...root.querySelectorAll('.hl-term')].map(el => {
+      const r = document.createRange()
+      r.setStart(root, 0)
+      r.setEndBefore(el)
+      return r.toString().split(text).length - 1
+    })
   }, needle)
 }
 
@@ -533,7 +555,7 @@ test('划词：选中文字出现标记按钮并高亮该词', { tag: ['@F-27'] 
   await expect(page.locator('.hl-term', { hasText: 'Markdown' })).toHaveCount(1)
 })
 
-test('划词：标点与箭头的标记原样高亮，不残留 **', { tag: ['@F-27'] }, async ({ page }) => {
+test('划词：标点与箭头只高亮选中的那一处', { tag: ['@F-27'] }, async ({ page }) => {
   const state = {
     version: 1,
     outline: [{ id: 'a', name: '标点', children: [], messages: [{ role: 'ai', text: 'A->B，然后 C->D，最后 -> 结束。' }] }],
@@ -547,14 +569,20 @@ test('划词：标点与箭头的标记原样高亮，不残留 **', { tag: ['@F
   await page.goto('/')
 
   const answer = page.getByTestId('msg-ai').first()
-  await selectInAnswer(page, '->')
+
+  // 标第二处箭头：只亮这一处
+  await selectInAnswer(page, '->', 1)
   await page.getByTestId('marker-btn').click()
+  await expect(page.locator('.hl-term')).toHaveCount(1)
+  expect(await highlightedOrdinals(page, '->')).toEqual([1])
 
-  await expect(page.locator('.hl-term')).toHaveCount(3)
-  await expect(page.locator('.hl-term').first()).toHaveText('->')
-  await expect(answer).not.toContainText('**')
+  // 再标第三处，两处分别高亮
+  await selectInAnswer(page, '->', 2)
+  await page.getByTestId('marker-btn').click()
+  await expect(page.locator('.hl-term')).toHaveCount(2)
+  expect(await highlightedOrdinals(page, '->')).toEqual([1, 2])
 
-  // 以标点开头的片段同样不能被 Markdown 规则吃掉
+  // 以标点开头的片段同样精确命中，且不残留 **
   await selectInAnswer(page, '，然后')
   await page.getByTestId('marker-btn').click()
   await expect(page.locator('.hl-term', { hasText: '，然后' })).toHaveCount(1)
