@@ -533,6 +533,34 @@ test('划词：选中文字出现标记按钮并高亮该词', { tag: ['@F-27'] 
   await expect(page.locator('.hl-term', { hasText: 'Markdown' })).toHaveCount(1)
 })
 
+test('划词：标点与箭头的标记原样高亮，不残留 **', { tag: ['@F-27'] }, async ({ page }) => {
+  const state = {
+    version: 1,
+    outline: [{ id: 'a', name: '标点', children: [], messages: [{ role: 'ai', text: 'A->B，然后 C->D，最后 -> 结束。' }] }],
+    openTabs: ['a'],
+    panes: [{ id: 'pane-1', tabId: 'a' }],
+    activePaneId: 'pane-1',
+    splitRatio: 50,
+    highlights: [],
+  }
+  await seed(page, { state })
+  await page.goto('/')
+
+  const answer = page.getByTestId('msg-ai').first()
+  await selectInAnswer(page, '->')
+  await page.getByTestId('marker-btn').click()
+
+  await expect(page.locator('.hl-term')).toHaveCount(3)
+  await expect(page.locator('.hl-term').first()).toHaveText('->')
+  await expect(answer).not.toContainText('**')
+
+  // 以标点开头的片段同样不能被 Markdown 规则吃掉
+  await selectInAnswer(page, '，然后')
+  await page.getByTestId('marker-btn').click()
+  await expect(page.locator('.hl-term', { hasText: '，然后' })).toHaveCount(1)
+  await expect(answer).not.toContainText('**')
+})
+
 test('划词：同一个词重复标记只保留一次', { tag: ['@F-28'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')

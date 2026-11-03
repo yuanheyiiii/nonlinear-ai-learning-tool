@@ -113,19 +113,60 @@ function nodeToText(node) {
   return ''
 }
 
-// 方案二核心：把用户划词标记的词，在 Markdown 源文本里包成 **词**
-// 之后由自定义 strong 渲染器识别并染成高亮色 + 可点击
-function buildHighlightedMarkdown(text, highlights) {
-  if (!highlights || highlights.length === 0) return text
-  let out = text
-  const terms = [...new Set(highlights.map(h => h.text))].filter(Boolean).sort((a, b) => b.length - a.length)
+// 划词高亮：在渲染树上切分文本节点，而不是往 Markdown 源文本里插 **。
+// 直接插 ** 会踩 CommonMark 的 flanking 规则：标点/箭头紧邻时 ** 不构成强调，
+// 于是正文里残留字面 **，而上下文恰好合法的其他出现处反而被渲染成高亮。
+const HIGHLIGHT_SKIP_TAGS = new Set(['code', 'pre', 'script', 'style'])
+
+function splitTextByTerms(value, terms) {
+  let parts = [{ type: 'text', value }]
   for (const term of terms) {
-    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    // 负向断言：避免重复包裹已经加粗的内容
-    const re = new RegExp(`(?<!\\*)${escaped}(?!\\*)`, 'g')
-    out = out.replace(re, `**${term}**`)
+    const next = []
+    for (const part of parts) {
+      if (part.type !== 'text') { next.push(part); continue }
+      let rest = part.value
+      let idx = rest.indexOf(term)
+      while (idx !== -1) {
+        if (idx > 0) next.push({ type: 'text', value: rest.slice(0, idx) })
+        next.push({
+          type: 'element',
+          tagName: 'span',
+          properties: { 'data-term': term },
+          children: [{ type: 'text', value: term }],
+        })
+        rest = rest.slice(idx + term.length)
+        idx = rest.indexOf(term)
+      }
+      if (rest) next.push({ type: 'text', value: rest })
+    }
+    parts = next
   }
-  return out
+  return parts
+}
+
+function rehypeHighlightTerms(options) {
+  const raw = (options && options.terms) || []
+  const terms = [...new Set(raw)].filter(Boolean).sort((a, b) => b.length - a.length)
+  return (tree) => {
+    if (terms.length === 0) return
+    const walk = (node) => {
+      if (!node.children) return
+      if (node.tagName && HIGHLIGHT_SKIP_TAGS.has(node.tagName)) return
+      const cls = node.properties && Array.isArray(node.properties.className) ? node.properties.className.join(' ') : ''
+      // 数学公式里切文本会破坏排版，整套跳过
+      if (/(^|\s)(math|katex)/.test(cls)) return
+      const next = []
+      for (const child of node.children) {
+        if (child.type === 'text') next.push(...splitTextByTerms(child.value, terms))
+        else {
+          walk(child)
+          next.push(child)
+        }
+      }
+      node.children = next
+    }
+    walk(tree)
+  }
 }
 
 // 递归：在某个节点下追加消息
@@ -306,26 +347,33 @@ async function streamChat(messages, apiKey, onDelta, config = DEFAULT_LLM_CONFIG
    Markdown 视图组件（方案二：自定义 strong 渲染器）
    ============================================================ */
 function MarkdownView({ text, highlights, onTermClick }) {
-  const md = useMemo(() => buildHighlightedMarkdown(text, highlights), [text, highlights])
+  const terms = useMemo(
+    () => [...new Set((highlights || []).map(h => h.text))].filter(Boolean),
+    [highlights]
+  )
+  const rehypePlugins = useMemo(
+    () => (terms.length > 0 ? [[rehypeHighlightTerms, { terms }]] : []),
+    [terms]
+  )
 
   const components = useMemo(() => ({
-    strong: ({ children }) => {
-      const t = nodeToText(children)
-      if (highlights.some(h => h.text === t)) {
+    span: ({ node, children, ...props }) => {
+      const term = node && node.properties ? node.properties['data-term'] : null
+      if (term) {
         return (
-          <strong className="hl-term" title="点击后可加入大纲或删除标记" onClick={(e) => { e.stopPropagation(); onTermClick && onTermClick(t, e) }}>
+          <strong className="hl-term" title="点击后可加入大纲或删除标记" onClick={(e) => { e.stopPropagation(); onTermClick && onTermClick(term, e) }}>
             {children}
           </strong>
         )
       }
-      return <strong>{children}</strong>
+      return <span {...props}>{children}</span>
     },
-  }), [highlights, onTermClick])
+  }), [onTermClick])
 
   return (
     <div className="markdown-body">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-        {md}
+      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={rehypePlugins} components={components}>
+        {text}
       </ReactMarkdown>
     </div>
   )
