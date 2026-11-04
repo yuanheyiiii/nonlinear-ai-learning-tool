@@ -81,7 +81,7 @@ npm run dev -- -p 3001
 
 ```bash
 cd nonlinear
-npm test               # 功能清单校验 + 43 条端到端测试（约 60 秒）
+npm test               # 功能清单校验 + 44 条端到端测试（约 60 秒）
 npm run test:features  # 只校验「功能清单 ↔ 测试标签」是否一一对应
 npm run test:only      # 只跑测试
 npm run test:headed    # 带界面，能看见每一步操作

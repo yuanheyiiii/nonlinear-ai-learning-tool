@@ -529,6 +529,304 @@ function MarkdownView({ text, highlights, onTermClick }) {
 }
 
 /* ============================================================
+   知识图谱：把模型返回的 nodes/edges 画成真正的图
+   ============================================================ */
+
+const GRAPH_W = 1000
+const GRAPH_H = 640
+const GRAPH_GROUP_COLORS = ['#2563eb', '#7c3aed', '#059669', '#d97706', '#db2777', '#0891b2']
+
+/**
+ * 模型可能返回纯 JSON、```json 代码块，或前后夹一段解释。
+ * 统一剥出来再校验；结构不对就返回 null，由调用方降级成文本。
+ */
+function parseGraphPayload(raw) {
+  if (!raw) return null
+  let text = String(raw).trim()
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  if (fenced) text = fenced[1].trim()
+  const start = text.indexOf('{')
+  const end = text.lastIndexOf('}')
+  if (start < 0 || end <= start) return null
+
+  let data
+  try {
+    data = JSON.parse(text.slice(start, end + 1))
+  } catch {
+    return null
+  }
+
+  const rawNodes = Array.isArray(data?.nodes) ? data.nodes : Array.isArray(data?.vertices) ? data.vertices : null
+  if (!rawNodes || rawNodes.length < 2) return null
+
+  const nodes = []
+  const byKey = new Map()
+  for (let i = 0; i < rawNodes.length && nodes.length < 30; i++) {
+    const item = rawNodes[i] || {}
+    const label = String(item.label ?? item.name ?? item.id ?? '').trim().slice(0, 24)
+    if (!label) continue
+    if (byKey.has(label)) continue
+    const id = String(item.id ?? `n${i + 1}`)
+    if (byKey.has(id)) continue
+    const node = {
+      id,
+      label,
+      group: String(item.group ?? item.type ?? item.category ?? '').trim().slice(0, 12),
+      note: String(item.note ?? item.description ?? item.summary ?? '').trim().slice(0, 160),
+    }
+    nodes.push(node)
+    byKey.set(id, node)
+    byKey.set(label, node)
+  }
+  if (nodes.length < 2) return null
+
+  const rawEdges = Array.isArray(data?.edges) ? data.edges : Array.isArray(data?.links) ? data.links : []
+  const edges = []
+  const seen = new Set()
+  for (let i = 0; i < rawEdges.length && edges.length < 60; i++) {
+    const item = rawEdges[i] || {}
+    const source = byKey.get(String(item.source ?? item.from ?? ''))
+    const target = byKey.get(String(item.target ?? item.to ?? ''))
+    if (!source || !target || source.id === target.id) continue
+    const label = String(item.label ?? item.relation ?? item.type ?? '').trim().slice(0, 10)
+    const key = `${source.id}->${target.id}->${label}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    edges.push({ id: `e${edges.length + 1}`, source: source.id, target: target.id, label })
+  }
+
+  return { nodes, edges }
+}
+
+/** 简易力导向：斥力 + 连线弹簧 + 向心引力，迭代后直接定稿（不跑 rAF，省电也好测） */
+function layoutGraph(nodes, edges, seed = 0) {
+  const n = nodes.length
+  const spin = seed * 0.618 * Math.PI
+  const points = nodes.map((_, i) => {
+    const angle = (i / Math.max(1, n)) * Math.PI * 2 - Math.PI / 2 + spin
+    const radius = Math.min(GRAPH_W, GRAPH_H) * 0.33 * (1 + 0.08 * Math.sin(seed * 1.7 + i))
+    return {
+      x: GRAPH_W / 2 + Math.cos(angle) * radius,
+      y: GRAPH_H / 2 + Math.sin(angle) * radius,
+      vx: 0,
+      vy: 0,
+    }
+  })
+  const index = new Map(nodes.map((node, i) => [node.id, i]))
+  const links = edges
+    .map(edge => [index.get(edge.source), index.get(edge.target)])
+    .filter(([a, b]) => a != null && b != null && a !== b)
+
+  const repulse = 260000
+  const linkDistance = 200
+  const linkStrength = 0.022
+  const gravity = 0.012
+
+  for (let iter = 0; iter < 400; iter++) {
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        let dx = points[i].x - points[j].x
+        let dy = points[i].y - points[j].y
+        let d2 = dx * dx + dy * dy
+        if (d2 < 1) { dx = 1; dy = 0; d2 = 1 }
+        const d = Math.sqrt(d2)
+        const force = repulse / d2
+        const fx = (dx / d) * force
+        const fy = (dy / d) * force
+        points[i].vx += fx; points[i].vy += fy
+        points[j].vx -= fx; points[j].vy -= fy
+      }
+    }
+    for (const [a, b] of links) {
+      const dx = points[b].x - points[a].x
+      const dy = points[b].y - points[a].y
+      const d = Math.max(1, Math.hypot(dx, dy))
+      const force = (d - linkDistance) * linkStrength
+      const fx = (dx / d) * force
+      const fy = (dy / d) * force
+      points[a].vx += fx; points[a].vy += fy
+      points[b].vx -= fx; points[b].vy -= fy
+    }
+    for (const p of points) {
+      p.vx += (GRAPH_W / 2 - p.x) * gravity
+      p.vy += (GRAPH_H / 2 - p.y) * gravity
+      p.vx *= 0.82
+      p.vy *= 0.82
+      p.x += Math.max(-14, Math.min(14, p.vx))
+      p.y += Math.max(-14, Math.min(14, p.vy))
+    }
+  }
+
+  const pad = 76
+  const result = {}
+  points.forEach((p, i) => {
+    result[nodes[i].id] = {
+      x: Math.max(pad, Math.min(GRAPH_W - pad, p.x)),
+      y: Math.max(pad, Math.min(GRAPH_H - pad, p.y)),
+    }
+  })
+  return result
+}
+
+/** 知识图谱画布：可拖节点、悬停高亮邻居、点击看解释 */
+function KnowledgeGraph({ nodes, edges, seed = 0 }) {
+  const svgRef = useRef(null)
+  // 父组件用 key 强制重建画布，所以这里不需要在 effect 里重置状态
+  const basePositions = useMemo(() => layoutGraph(nodes, edges, seed), [nodes, edges, seed])
+  // 按主题出现顺序取色，避免哈希撞色导致两个主题长得一样
+  const groups = useMemo(() => Array.from(new Set(nodes.map(node => node.group || ''))), [nodes])
+  const colorOf = group => GRAPH_GROUP_COLORS[Math.max(0, groups.indexOf(group || '')) % GRAPH_GROUP_COLORS.length]
+  const [dragged, setDragged] = useState({})
+  const [drag, setDrag] = useState(null)
+  const [hoverId, setHoverId] = useState(null)
+  const [selectedId, setSelectedId] = useState(null)
+  const positions = useMemo(() => ({ ...basePositions, ...dragged }), [basePositions, dragged])
+
+  const selected = nodes.find(node => node.id === selectedId) || null
+
+  function toSvgPoint(e) {
+    const svg = svgRef.current
+    if (!svg || !svg.getScreenCTM) return null
+    const point = svg.createSVGPoint()
+    point.x = e.clientX
+    point.y = e.clientY
+    const mapped = point.matrixTransform(svg.getScreenCTM().inverse())
+    return { x: mapped.x, y: mapped.y }
+  }
+
+  function handlePointerDown(e, node) {
+    const point = toSvgPoint(e)
+    if (!point) return
+    const current = positions[node.id]
+    setDrag({ id: node.id, offsetX: current.x - point.x, offsetY: current.y - point.y })
+    setSelectedId(node.id)
+    e.currentTarget.setPointerCapture?.(e.pointerId)
+    e.preventDefault()
+  }
+
+  function handlePointerMove(e) {
+    if (!drag) return
+    const point = toSvgPoint(e)
+    if (!point) return
+    const x = Math.max(40, Math.min(GRAPH_W - 40, point.x + drag.offsetX))
+    const y = Math.max(40, Math.min(GRAPH_H - 40, point.y + drag.offsetY))
+    setDragged(prev => ({ ...prev, [drag.id]: { x, y } }))
+  }
+
+  const neighbors = new Map()
+  for (const edge of edges) {
+    if (!neighbors.has(edge.source)) neighbors.set(edge.source, new Set())
+    if (!neighbors.has(edge.target)) neighbors.set(edge.target, new Set())
+    neighbors.get(edge.source).add(edge.target)
+    neighbors.get(edge.target).add(edge.source)
+  }
+
+  function dimmed(nodeId) {
+    if (drag && drag.id === nodeId) return false
+    if (!hoverId) return false
+    if (hoverId === nodeId) return false
+    return !(neighbors.get(hoverId)?.has(nodeId))
+  }
+
+  return (
+    <div>
+      <svg
+        ref={svgRef}
+        data-testid="graph-canvas"
+        viewBox={`0 0 ${GRAPH_W} ${GRAPH_H}`}
+        style={{ width: '100%', height: 'auto', display: 'block', touchAction: 'none', userSelect: 'none', cursor: drag ? 'grabbing' : 'default' }}
+        onPointerMove={handlePointerMove}
+        onPointerUp={() => setDrag(null)}
+        onPointerLeave={() => { setDrag(null); setHoverId(null) }}
+      >
+        <defs>
+          <marker id="graph-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8" />
+          </marker>
+        </defs>
+
+        {edges.map(edge => {
+          const a = positions[edge.source]
+          const b = positions[edge.target]
+          if (!a || !b) return null
+          const dx = b.x - a.x
+          const dy = b.y - a.y
+          const len = Math.max(1, Math.hypot(dx, dy))
+          const x1 = a.x + (dx / len) * 14
+          const y1 = a.y + (dy / len) * 14
+          const x2 = b.x - (dx / len) * 14
+          const y2 = b.y - (dy / len) * 14
+          const active = hoverId === edge.source || hoverId === edge.target
+          return (
+            <g key={edge.id} data-testid="graph-edge" data-from={edge.source} data-to={edge.target} opacity={hoverId && !active ? 0.15 : 1}>
+              <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={active ? '#475569' : '#cbd5e1'} strokeWidth={active ? 2 : 1.5} markerEnd="url(#graph-arrow)" />
+              {edge.label && (
+                <text
+                  data-testid="graph-edge-label"
+                  x={(x1 + x2) / 2}
+                  y={(y1 + y2) / 2 - 6}
+                  textAnchor="middle"
+                  fontSize="12"
+                  fill="#64748b"
+                  stroke="white"
+                  strokeWidth="4"
+                  paintOrder="stroke"
+                  style={{ pointerEvents: 'none' }}
+                >
+                  {edge.label}
+                </text>
+              )}
+            </g>
+          )
+        })}
+
+        {nodes.map(node => {
+          const pos = positions[node.id]
+          if (!pos) return null
+          const color = colorOf(node.group)
+          const isSelected = selectedId === node.id
+          const faded = dimmed(node.id)
+          return (
+            <g
+              key={node.id}
+              data-testid="graph-node"
+              data-label={node.label}
+              transform={`translate(${pos.x}, ${pos.y})`}
+              opacity={faded ? 0.25 : 1}
+              style={{ cursor: drag?.id === node.id ? 'grabbing' : 'grab' }}
+              onPointerDown={e => handlePointerDown(e, node)}
+              onPointerEnter={() => setHoverId(node.id)}
+              onPointerLeave={() => setHoverId(prev => (prev === node.id ? null : prev))}
+            >
+              {isSelected && <circle r="21" fill="none" stroke={color} strokeWidth="2" strokeDasharray="4 3" />}
+              <circle r="14" fill={color} fillOpacity={hoverId === node.id ? 0.95 : 0.82} stroke="white" strokeWidth="2" />
+              <text y="34" textAnchor="middle" fontSize="13" fontWeight="600" fill="#1f2937" stroke="white" strokeWidth="4" paintOrder="stroke" style={{ pointerEvents: 'none' }}>
+                {node.label}
+              </text>
+            </g>
+          )
+        })}
+      </svg>
+
+      {selected ? (
+        <div data-testid="graph-detail" style={{ marginTop: '10px', padding: '12px 14px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', display: 'flex', gap: '10px', alignItems: 'flex-start' }}>
+          <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: colorOf(selected.group), marginTop: '6px', flexShrink: 0 }} />
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: '13px', fontWeight: 600, color: '#1f2937' }}>
+              {selected.label}
+              {selected.group && <span style={{ marginLeft: '8px', fontSize: '11px', fontWeight: 500, color: '#6b7280' }}>{selected.group}</span>}
+            </div>
+            <div style={{ fontSize: '12px', color: '#4b5563', marginTop: '3px', lineHeight: 1.7 }}>{selected.note || '模型没有给这个名词写解释。'}</div>
+          </div>
+        </div>
+      ) : (
+        <div style={{ marginTop: '8px', fontSize: '11px', color: '#9ca3af' }}>拖动节点可以调整布局；鼠标悬停会高亮相邻关系；点节点看解释。</div>
+      )}
+    </div>
+  )
+}
+
+/* ============================================================
    主组件
    ============================================================ */
 export default function Home() {
@@ -662,7 +960,7 @@ export default function Home() {
   // ===== 右键菜单 / 查重弹窗 / 知识图谱 =====
   const [contextMenu, setContextMenu] = useState(null)
   const [dupDialog, setDupDialog] = useState(null)
-  const [graph, setGraph] = useState({ open: false, text: '', loading: false, error: '' })
+  const [graph, setGraph] = useState({ open: false, text: '', loading: false, error: '', nodes: null, edges: null, parsed: false, received: 0, build: 0 })
 
   // ===== 持久化 =====
   // 未登录：只写 localStorage。登录后：localStorage 当缓存，服务端存档是权威。
@@ -1419,27 +1717,45 @@ export default function Home() {
     }
   }
 
-  // ===== 🕸️ 生成知识图谱（流式） =====
+  // ===== 🕸️ 生成知识图谱：让模型吐结构化 nodes/edges，前端画成关系图 =====
   async function generateGraph() {
     if (!apiKey) { setShowSettings(true); return }
     const terms = Array.from(collectAllNames(outline)).filter(Boolean)
     if (terms.length === 0) return
 
-    setGraph({ open: true, text: '', loading: true, error: '' })
+    setGraph(g => ({ open: true, text: '', loading: true, error: '', nodes: null, edges: null, parsed: false, received: 0, build: (g.build || 0) + 1 }))
 
     const messages = [
-      { role: 'system', content: '你是知识图谱专家。请用 Markdown 输出，使用 ## 标题、- 列表、**加粗** 和表格来组织内容。' },
+      { role: 'system', content: '你是知识图谱构建器。只输出严格 JSON，不要代码块，不要任何解释文字。' },
       {
         role: 'user',
-        content: `以下是用户在学习中查阅过的名词：${terms.join('、')}。\n\n请基于客观资料，把这些名词整理成一份知识图谱，要求：\n1. 用 ## 分主题归类；\n2. 每个名词用 **名词** 加粗，并用一句话解释其含义；\n3. 明确标注名词之间的**关系**（例如"属于""依赖于""应用于""区别于"），可用列表或表格呈现；\n4. 最后给出建议的学习先后顺序。`
+        content: `以下是用户在大纲里积累的名词：${terms.join('、')}。
+
+请把它们组织成一张知识图谱，只输出 JSON，格式：
+{"nodes":[{"id":"n1","label":"名词","group":"主题分类","note":"一句话解释，不超过60字"}],"edges":[{"source":"n1","target":"n2","label":"关系，2到6个字，如：属于、依赖、应用于、区别于"}]}
+
+要求：
+1. 覆盖上面列出的全部名词，不要遗漏；
+2. 可补充必要的中间概念，但节点总数不超过 20；
+3. edges 里的 source/target 必须是 nodes 中存在的 id；
+4. 每个节点至少连一条边，关系方向符合语义；
+5. 全部用中文，不要输出 Markdown、注释或 JSON 以外的文字。`
       }
     ]
 
+    let acc = ''
     try {
       await streamChat(messages, apiKey, delta => {
-        setGraph(g => ({ ...g, text: g.text + delta, loading: false }))
+        acc += delta
+        setGraph(g => ({ ...g, text: acc, received: acc.length }))
       }, llmConfig)
-      setGraph(g => ({ ...g, loading: false }))
+      const parsed = parseGraphPayload(acc)
+      if (parsed) {
+        setGraph(g => ({ ...g, loading: false, nodes: parsed.nodes, edges: parsed.edges, parsed: true }))
+      } else {
+       // 模型没按结构返回：降级成文本，至少别让用户看到一坨 JSON 或空白
+        setGraph(g => ({ ...g, loading: false, parsed: false }))
+      }
     } catch (err) {
       setGraph(g => ({ ...g, loading: false, error: explainChatError(err) }))
     }
@@ -1990,18 +2306,47 @@ export default function Home() {
         </div>
       )}
 
-      {/* 知识图谱弹窗（流式） */}
+      {/* 知识图谱弹窗 */}
       {graph.open && (
         <div data-testid="graph-modal" onClick={() => setGraph(g => ({ ...g, open: false }))} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4500 }}>
-          <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', borderRadius: '14px', width: '720px', maxHeight: '80vh', display: 'flex', flexDirection: 'column', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
-            <div style={{ padding: '16px 20px', borderBottom: '1px solid #e5e7eb', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <h3 style={{ fontSize: '16px', fontWeight: 'bold', color: '#1f2937' }}>🕸️ 知识图谱</h3>
-              <span onClick={() => setGraph(g => ({ ...g, open: false }))} style={{ cursor: 'pointer', color: '#9ca3af', fontSize: '18px' }}>×</span>
+          <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', borderRadius: '14px', width: '900px', maxWidth: '94vw', maxHeight: '88vh', display: 'flex', flexDirection: 'column', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
+            <div style={{ padding: '14px 20px', borderBottom: '1px solid #e5e7eb', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ fontSize: '16px', fontWeight: 'bold', color: '#1f2937' }}>
+                🕸️ 知识图谱
+                {graph.parsed && (
+                  <span style={{ marginLeft: '10px', fontSize: '12px', fontWeight: 400, color: '#9ca3af' }}>
+                    {graph.nodes.length} 个节点 · {graph.edges.length} 条关系
+                  </span>
+                )}
+              </h3>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                {graph.parsed && (
+                  <button data-testid="graph-relayout" onClick={() => setGraph(g => ({ ...g, build: (g.build || 0) + 1 }))}
+                    style={{ border: '1px solid #e5e7eb', background: 'white', color: '#4b5563', fontSize: '12px', padding: '4px 10px', borderRadius: '6px', cursor: 'pointer' }}>
+                    重新布局
+                  </button>
+                )}
+                <span data-testid="graph-close" onClick={() => setGraph(g => ({ ...g, open: false }))} style={{ cursor: 'pointer', color: '#9ca3af', fontSize: '18px' }}>×</span>
+              </div>
             </div>
-            <div style={{ padding: '20px', overflowY: 'auto', flex: 1 }}>
-              {graph.loading && <div style={{ color: '#6b7280', fontSize: '13px' }}>⏳ 正在生成知识图谱...</div>}
+            <div style={{ padding: '16px 20px 20px', overflowY: 'auto', flex: 1 }}>
+              {graph.loading && (
+                <div style={{ color: '#6b7280', fontSize: '13px', padding: '24px 0' }}>
+                  ⏳ 正在构建关系图…{graph.received ? `已接收 ${graph.received} 字` : ''}
+                </div>
+              )}
               {graph.error && <div style={{ color: '#dc2626', fontSize: '13px' }}>❌ {graph.error}</div>}
-              {graph.text && <MarkdownView text={graph.text} highlights={[]} onTermClick={() => {}} />}
+              {graph.parsed && (
+                <KnowledgeGraph key={graph.build} seed={graph.build} nodes={graph.nodes} edges={graph.edges} />
+              )}
+              {!graph.loading && !graph.error && !graph.parsed && graph.text && (
+                <div>
+                  <div data-testid="graph-fallback" style={{ padding: '10px 12px', backgroundColor: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', borderRadius: '8px', fontSize: '12px', marginBottom: '14px', lineHeight: 1.7 }}>
+                    模型没有按「节点 + 关系」的结构返回，已降级为文本。重新生成一次通常就好了。
+                  </div>
+                  <MarkdownView text={graph.text} highlights={[]} onTermClick={() => {}} />
+                </div>
+              )}
             </div>
           </div>
         </div>

@@ -894,19 +894,53 @@ test('划词：同一个词重复标记只保留一次', { tag: ['@F-28'] }, asy
 
 // ---------------------------------------------------------------- 知识图谱
 
-test('知识图谱：弹窗流式展示生成结果', { tag: ['@F-29'] }, async ({ page }) => {
+test('知识图谱：以关系图渲染节点与边', { tag: ['@F-29'] }, async ({ page }) => {
   await seed(page)
-  await page.route('**/api/chat', route => route.fulfill({
-    status: 200,
-    headers: { 'content-type': 'text/event-stream' },
-    body: `data: ${JSON.stringify({ choices: [{ delta: { content: '## 主题\n\n- **高斯过程** 属于贝叶斯优化。' } }] })}\n\ndata: [DONE]\n\n`,
-  }))
+
+  const payload = {
+    nodes: [
+      { id: 'n1', label: '贝叶斯优化', group: '优化方法', note: '在不确定目标函数上做全局优化的方法。' },
+      { id: 'n2', label: '高斯过程', group: '概率模型', note: '用先验分布给目标函数建模。' },
+      { id: 'n3', label: '采集函数', group: '采样策略', note: '决定下一个采样点选哪里。' },
+    ],
+    edges: [
+      { source: 'n2', target: 'n1', label: '服务于' },
+      { source: 'n3', target: 'n1', label: '指导采样' },
+    ],
+  }
+  await mockChat(page, [JSON.stringify(payload)])
   await page.goto('/')
 
   await page.getByTestId('generate-graph').click()
 
-  await expect(page.getByTestId('graph-modal')).toBeVisible()
-  await expect(page.getByTestId('graph-modal')).toContainText('主题')
+  // 真正的图：SVG 画布 + 节点 + 带关系文字的边，而不是一段 Markdown
+  const canvas = page.getByTestId('graph-canvas')
+  await expect(canvas).toBeVisible()
+  await expect(page.getByTestId('graph-node')).toHaveCount(3)
+  await expect(page.getByTestId('graph-edge')).toHaveCount(2)
+  await expect(page.getByTestId('graph-modal')).toContainText('3 个节点 · 2 条关系')
+  await expect(canvas).toContainText('服务于')
+  await expect(canvas).toContainText('指导采样')
+
+  // 点节点看解释
+  await page.locator('[data-testid="graph-node"][data-label="高斯过程"] circle').first().click()
+  await expect(page.getByTestId('graph-detail')).toContainText('高斯过程')
+  await expect(page.getByTestId('graph-detail')).toContainText('先验分布')
+
+  // 重新布局不应丢节点
+  await page.getByTestId('graph-relayout').click()
+  await expect(page.getByTestId('graph-node')).toHaveCount(3)
+})
+
+test('知识图谱：模型返回非结构化内容时降级为文本', { tag: ['@F-29'] }, async ({ page }) => {
+  await seed(page)
+  await mockChat(page, ['## 主题\n\n- **高斯过程** 属于贝叶斯优化。'])
+  await page.goto('/')
+
+  await page.getByTestId('generate-graph').click()
+
+  await expect(page.getByTestId('graph-fallback')).toContainText('降级为文本')
+  await expect(page.getByTestId('graph-canvas')).toHaveCount(0)
   await expect(page.getByTestId('graph-modal')).toContainText('高斯过程')
 })
 
