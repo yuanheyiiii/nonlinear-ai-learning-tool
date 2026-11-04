@@ -38,6 +38,28 @@ npm run dev
 
 首次打开页面会弹出设置面板，粘贴你自己的 DeepSeek API Key 即可。密钥只保存在浏览器 `localStorage`，不会进入构建产物，也不随仓库分发。
 
+### 多用户部署（账号 + 服务端存档）
+
+不登录时是纯本地模式（数据只在当前浏览器）。要部署给别人用，直接起一个带 SQLite 的 Web 服务即可——每个账号看到自己的大纲与对话：
+
+```bash
+docker compose up -d --build
+# http://<服务器地址>:3000，别人打开就能注册
+```
+
+或者不用 Docker：
+
+```bash
+cd nonlinear
+npm ci && npm run build
+DATABASE_PATH=./data/app.db PORT=3000 npx next start
+```
+
+- 存档在 `DATABASE_PATH` 指向的 SQLite 文件里（默认 `nonlinear/data/app.db`），备份就是打包 `data/` 目录；
+- 密码只存 scrypt 哈希，会话用 HttpOnly Cookie（30 天），HTTPS 下自动带 `Secure`，直接 http 访问也能登录；
+- **模型 Key 仍由每个人在自己浏览器里填**，服务端只在转发时用它，不落库、不下发别人的 Key；
+- SQLite 需要可写磁盘，所以**不能直接部署到 Vercel** 这类无状态函数平台；要上 Vercel 得把 `lib/db.js` 换成 Postgres。
+
 ### 参考：Threadscape-share
 
 ```bash
@@ -57,7 +79,7 @@ npm run dev -- -p 3001
 
 ```bash
 cd nonlinear
-npm test               # 功能清单校验 + 40 条端到端测试（约 35 秒）
+npm test               # 功能清单校验 + 43 条端到端测试（约 60 秒）
 npm run test:features  # 只校验「功能清单 ↔ 测试标签」是否一一对应
 npm run test:only      # 只跑测试
 npm run test:headed    # 带界面，能看见每一步操作
@@ -66,7 +88,7 @@ npm run test:ui        # Playwright 交互式调试面板
 
 ### 功能有编号，测试必须绑上
 
-[docs/功能规格.md](docs/功能规格.md) 是功能的**单一事实来源**，当前登记 39 项功能，每项有唯一编号 `F-xx`。
+[docs/功能规格.md](docs/功能规格.md) 是功能的**单一事实来源**，当前登记 41 项功能，每项有唯一编号 `F-xx`。
 
 测试用标签绑定功能：
 
@@ -122,7 +144,7 @@ test('大纲：长按拖拽把节点改为子节点', { tag: ['@F-09'] }, async 
 ## 安全提醒
 
 - 不要把密钥写进 `NEXT_PUBLIC_` 开头的变量——该前缀会在构建时把值内联进前端产物，等于公开。
-- 当前实现：`nonlinear` 由用户在设置面板自填，密钥只存浏览器 `localStorage`；`Threadscape-share` 由服务端环境变量持有。
+- 当前实现：`nonlinear` 由用户在设置面板自填，密钥只存浏览器 `localStorage`；登录后同步的只有大纲与对话，不含 Key。`Threadscape-share` 由服务端环境变量持有。
 - 如果历史文件夹曾被分享、上传或投屏，应视为密钥已泄露，请到模型控制台吊销后重建。
 
 ---
@@ -133,9 +155,10 @@ test('大纲：长按拖拽把节点改为子节点', { tag: ['@F-09'] }, async 
 2. ✅ 已加入 localStorage 持久化（2026-10-29）。
 3. ✅ 大纲侧边栏支持折叠与拖拽调宽（2026-11-03），宽度与折叠状态随存档记忆。
 4. 把 `page.js` 拆成 `components/` 与 `lib/`。
-5. 实现「稍后提问队列」。
-6. 父链上下文注入，让子节点真正继承支线记忆。
-7. 知识图谱接入真实来源链接（复用 `Threadscape-share/app/api/sources`）。
-8. 支持导出大纲与对话。
+5. ✅ 账号体系与服务端存档（2026-11-04），支持多人共用一套部署。
+6. 实现「稍后提问队列」。
+7. 父链上下文注入，让子节点真正继承支线记忆。
+8. 知识图谱接入真实来源链接（复用 `Threadscape-share/app/api/sources`）。
+9. 支持导出大纲与对话（同时可作为服务端存档的导入/迁移手段）。
 
 > 若将来要公网部署，把 `nonlinear` 改成服务端持钥（参考 `Threadscape-share`），避免任何人拿你的站点免费转发请求。

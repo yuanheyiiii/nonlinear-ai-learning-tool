@@ -664,65 +664,214 @@ export default function Home() {
   const [dupDialog, setDupDialog] = useState(null)
   const [graph, setGraph] = useState({ open: false, text: '', loading: false, error: '' })
 
-  // ===== 本地持久化 =====
-  // 只把大纲、对话、布局存进 localStorage；API Key 单独用另一个键
+  // ===== 持久化 =====
+  // 未登录：只写 localStorage。登录后：localStorage 当缓存，服务端存档是权威。
+  // API Key 永远只留在浏览器，不进存档也不进服务端。
   const [hydrated, setHydrated] = useState(false)
+  const [user, setUser] = useState(null)
+  const [authOpen, setAuthOpen] = useState(false)
+  const [authMode, setAuthMode] = useState('login')
+  const [authName, setAuthName] = useState('')
+  const [authPassword, setAuthPassword] = useState('')
+  const [authError, setAuthError] = useState('')
+  const [authBusy, setAuthBusy] = useState(false)
+  const [syncStatus, setSyncStatus] = useState('local') // local / syncing / synced / error
+  const userRef = useRef(null)
+  const revRef = useRef(0)
+  const skipSaveRef = useRef(false)
+  const loggingOutRef = useRef(false)
+
+  function applySavedState(saved) {
+    if (!saved || saved.version !== STORAGE_VERSION) return false
+    const nodes = Array.isArray(saved.outline) ? saved.outline : []
+    setOutline(nodes)
+
+    // 只恢复仍然存在的节点，避免删掉节点后留下悬空标签
+    const validTabs = Array.isArray(saved.openTabs)
+      ? saved.openTabs.filter(id => !!findNodeById(nodes, id))
+      : []
+    setOpenTabs(validTabs)
+    setWelcome(typeof saved.welcome === 'boolean' ? saved.welcome : validTabs.length === 0)
+
+    const rawPanes = Array.isArray(saved.panes) ? saved.panes : []
+    const validPanes = rawPanes.map(p => ({
+      ...p,
+      tabId: p.tabId && findNodeById(nodes, p.tabId) ? p.tabId : null,
+    }))
+    if (validPanes.length > 0) {
+      setPanes(validPanes)
+      const validActive = validPanes.some(p => p.id === saved.activePaneId)
+      setActivePaneId(validActive ? saved.activePaneId : validPanes[0].id)
+    } else {
+      setPanes([{ id: 'pane-1', tabId: null }])
+      setActivePaneId('pane-1')
+    }
+
+    if (typeof saved.splitRatio === 'number') setSplitRatio(saved.splitRatio)
+    if (Array.isArray(saved.highlights)) setHighlights(saved.highlights)
+    if (typeof saved.outlineWidth === 'number') {
+      setOutlineWidth(Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, saved.outlineWidth)))
+    }
+    if (typeof saved.outlineCollapsed === 'boolean') setOutlineCollapsed(saved.outlineCollapsed)
+    setCollapsedIds(
+      Array.isArray(saved.collapsedIds)
+        ? saved.collapsedIds.filter(id => typeof id === 'string' && findNodeById(nodes, id))
+        : []
+    )
+    return true
+  }
+
+  function snapshot() {
+    return {
+      version: STORAGE_VERSION,
+      outline, openTabs, panes, activePaneId, splitRatio, highlights,
+      outlineWidth, outlineCollapsed, collapsedIds, welcome,
+    }
+  }
+
+  async function pushServerSave(state, baseRev) {
+    const res = await fetch('/api/save', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ state, baseRev }),
+    })
+    if (res.status === 409) {
+      // 别的标签页/设备先写过：接受服务端版本，避免互相覆盖
+      const payload = await res.json().catch(() => ({}))
+      if (payload?.state) {
+        skipSaveRef.current = true
+        applySavedState(payload.state)
+      }
+      revRef.current = payload.rev || baseRev
+      setSyncStatus('synced')
+      return
+    }
+    if (!res.ok) {
+      setSyncStatus('error')
+      return
+    }
+    const payload = await res.json().catch(() => ({}))
+    revRef.current = payload.rev || revRef.current + 1
+    setSyncStatus('synced')
+  }
+
+  async function pullServerSave(fallbackState) {
+    setSyncStatus('syncing')
+    const res = await fetch('/api/save', { cache: 'no-store' })
+    if (res.status === 401) {
+      userRef.current = null
+      setUser(null)
+      setSyncStatus('local')
+      return
+    }
+    if (!res.ok) {
+      setSyncStatus('error')
+      return
+    }
+    const payload = await res.json()
+    if (payload?.state) {
+      skipSaveRef.current = true
+      applySavedState(payload.state)
+      revRef.current = payload.rev || 0
+      setSyncStatus('synced')
+      return
+    }
+    // 新账号：把本地已有内容作为初始存档迁上去
+    const seed = fallbackState && fallbackState.version === STORAGE_VERSION ? fallbackState : snapshot()
+    revRef.current = 0
+    await pushServerSave(seed, 0)
+  }
 
   useEffect(() => {
+    let localSaved = null
     try {
       const raw = localStorage.getItem(STORAGE_KEY)
-      const saved = raw ? JSON.parse(raw) : null
-      if (saved && saved.version === STORAGE_VERSION) {
-        const nodes = Array.isArray(saved.outline) ? saved.outline : []
-        if (Array.isArray(saved.outline)) setOutline(nodes)
-
-        // 只恢复仍然存在的节点，避免删掉节点后留下悬空标签
-        const validTabs = Array.isArray(saved.openTabs)
-          ? saved.openTabs.filter(id => !!findNodeById(nodes, id))
-          : []
-        setOpenTabs(validTabs)
-        setWelcome(typeof saved.welcome === 'boolean' ? saved.welcome : validTabs.length === 0)
-
-        const rawPanes = Array.isArray(saved.panes) ? saved.panes : []
-        const validPanes = rawPanes.map(p => ({
-          ...p,
-          tabId: p.tabId && findNodeById(nodes, p.tabId) ? p.tabId : null,
-        }))
-        if (validPanes.length > 0) {
-          setPanes(validPanes)
-          const validActive = validPanes.some(p => p.id === saved.activePaneId)
-          setActivePaneId(validActive ? saved.activePaneId : validPanes[0].id)
-        }
-
-        if (typeof saved.splitRatio === 'number') setSplitRatio(saved.splitRatio)
-        if (Array.isArray(saved.highlights)) setHighlights(saved.highlights)
-        if (typeof saved.outlineWidth === 'number') {
-          setOutlineWidth(Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, saved.outlineWidth)))
-        }
-        if (typeof saved.outlineCollapsed === 'boolean') setOutlineCollapsed(saved.outlineCollapsed)
-        if (Array.isArray(saved.collapsedIds)) {
-          // 只保留仍然存在的节点，避免旧存档里的脏 id 一直累积
-          setCollapsedIds(saved.collapsedIds.filter(id => typeof id === 'string' && findNodeById(saved.outline || [], id)))
-        }
-      }
+      localSaved = raw ? JSON.parse(raw) : null
     } catch {}
-    setHydrated(true)
+    if (localSaved) applySavedState(localSaved)
+
+    let cancelled = false
+    ;(async () => {
+      try {
+        const me = await fetch('/api/auth/me', { cache: 'no-store' }).then(r => r.json())
+        if (cancelled || !me?.user) return
+        userRef.current = me.user
+        setUser(me.user)
+        await pullServerSave(localSaved)
+      } catch {
+        if (!cancelled) setSyncStatus('error')
+      } finally {
+        if (!cancelled) setHydrated(true)
+      }
+    })()
+    return () => { cancelled = true }
+    // 只在挂载时拉一次；pullServerSave 每次渲染都是新引用，放进依赖会无限重跑
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
-    if (!hydrated) return
+    if (!hydrated || loggingOutRef.current) return
     // 流式回答会高频触发，节流后再写，避免每 token 一次同步写盘
     const timer = setTimeout(() => {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({
-          version: STORAGE_VERSION,
-          outline, openTabs, panes, activePaneId, splitRatio, highlights,
-          outlineWidth, outlineCollapsed, collapsedIds, welcome,
-        }))
-      } catch {}
+      const data = snapshot()
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)) } catch {}
+      // 刚从服务端拉下来的内容不要再回写一遍
+      if (skipSaveRef.current) {
+        skipSaveRef.current = false
+        return
+      }
+      if (userRef.current) {
+        setSyncStatus('syncing')
+        pushServerSave(data, revRef.current).catch(() => setSyncStatus('error'))
+      }
     }, 400)
     return () => clearTimeout(timer)
+    // snapshot / pushServerSave 读取的是本次渲染的值，不需要进依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hydrated, outline, openTabs, panes, activePaneId, splitRatio, highlights, outlineWidth, outlineCollapsed, collapsedIds, welcome])
+
+  async function submitAuth(e) {
+    e?.preventDefault?.()
+    if (authBusy) return
+    setAuthError('')
+    setAuthBusy(true)
+    const endpoint = authMode === 'login' ? '/api/auth/login' : '/api/auth/register'
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: authName.trim(), password: authPassword }),
+      })
+      const payload = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setAuthError(payload?.error || `操作失败（${res.status}）`)
+        return
+      }
+      userRef.current = payload.user
+      setUser(payload.user)
+      setAuthOpen(false)
+      setAuthPassword('')
+      setAuthName('')
+      await pullServerSave(null)
+    } catch {
+      setAuthError('连不上服务器，检查网络后再试。')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  async function logout() {
+    // 先挡住防抖写盘，否则退出瞬间可能把内容又写回本机缓存
+    loggingOutRef.current = true
+    try { await fetch('/api/auth/logout', { method: 'POST' }) } catch {}
+    userRef.current = null
+    setUser(null)
+    revRef.current = 0
+    setSyncStatus('local')
+    // 清掉本机缓存，避免下一个人在这台机器上看到上一个账号的内容
+    try { localStorage.removeItem(STORAGE_KEY) } catch {}
+    window.location.reload()
+  }
 
   const menuRef = useRef(null)
   const tabsBarRef = useRef(null)
@@ -1524,6 +1673,24 @@ export default function Home() {
           />
         </div>
         <div style={{ padding: '12px 8px', borderTop: '1px solid #e5e7eb', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div data-testid="account-row" style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', minWidth: 0 }}>
+            {user ? (
+              <>
+                <span data-testid="account-user" title={`已登录：${user.username}`} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#374151', fontWeight: 600 }}>
+                  👤 {user.username}
+                </span>
+                <span data-testid="sync-status" title="存档同步状态" style={{ color: syncStatus === 'error' ? '#dc2626' : syncStatus === 'syncing' ? '#9ca3af' : '#059669', fontSize: '11px' }}>
+                  {syncStatus === 'error' ? '同步失败' : syncStatus === 'syncing' ? '同步中' : '已同步'}
+                </span>
+                <button data-testid="auth-logout" onClick={logout} style={{ border: 'none', background: 'none', color: '#6b7280', fontSize: '12px', cursor: 'pointer', padding: '2px 4px', flexShrink: 0 }}>退出</button>
+              </>
+            ) : (
+              <>
+                <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#9ca3af' }}>本地模式</span>
+                <button data-testid="auth-open" onClick={() => { setAuthMode('login'); setAuthError(''); setAuthOpen(true) }} style={{ border: 'none', background: 'none', color: '#2563eb', fontSize: '12px', fontWeight: 500, cursor: 'pointer', padding: '2px 4px', flexShrink: 0 }}>登录 / 注册</button>
+              </>
+            )}
+          </div>
           <button onClick={() => setShowSettings(true)} style={{
             width: '100%', padding: '9px 16px', backgroundColor: apiKey ? '#ecfdf5' : '#fef2f2',
             color: apiKey ? '#059669' : '#dc2626', border: '1px solid', borderRadius: '8px',
@@ -1680,6 +1847,54 @@ export default function Home() {
             onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f3f4f6'} onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>新建空白分支</div>
           <div data-testid="menu-delete" onClick={() => deleteNode(contextMenu.nodeId)} style={{ padding: '8px 12px', fontSize: '13px', color: '#dc2626', cursor: 'pointer', borderRadius: '4px' }}
             onMouseEnter={e => e.target.style.backgroundColor = '#fef2f2'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>删除</div>
+        </div>
+      )}
+
+      {/* 登录 / 注册弹窗 */}
+      {authOpen && (
+        <div data-testid="auth-modal" onClick={() => !authBusy && setAuthOpen(false)} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 5200 }}>
+          <form onSubmit={submitAuth} onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', borderRadius: '14px', padding: '26px', width: '380px', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
+            <h3 style={{ fontSize: '18px', fontWeight: 'bold', color: '#1f2937', marginBottom: '6px' }}>
+              {authMode === 'login' ? '登录' : '创建账号'}
+            </h3>
+            <p style={{ fontSize: '12px', color: '#6b7280', marginBottom: '16px', lineHeight: '1.7' }}>
+              账号只用来隔离各自的大纲和对话。模型 Key 仍然只存在<b>你自己的浏览器</b>里，不会上传。
+            </p>
+
+            <div style={{ marginBottom: '10px' }}>
+              <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>用户名</div>
+              <input data-testid="auth-username" value={authName} autoFocus autoComplete="username"
+                onChange={e => { setAuthName(e.target.value); setAuthError('') }}
+                placeholder="3–24 位字母、数字、下划线"
+                style={{ width: '100%', padding: '9px 11px', border: '1px solid #d1d5db', borderRadius: '8px', fontSize: '13px', outline: 'none' }} />
+            </div>
+
+            <div style={{ marginBottom: '12px' }}>
+              <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>密码</div>
+              <input data-testid="auth-password" type="password" value={authPassword} autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+                onChange={e => { setAuthPassword(e.target.value); setAuthError('') }}
+                placeholder={authMode === 'register' ? '至少 8 位' : '你的密码'}
+                style={{ width: '100%', padding: '9px 11px', border: '1px solid #d1d5db', borderRadius: '8px', fontSize: '13px', outline: 'none' }} />
+            </div>
+
+            {authError && (
+              <div data-testid="auth-error" style={{ color: '#dc2626', fontSize: '12px', marginBottom: '12px', lineHeight: 1.6 }}>{authError}</div>
+            )}
+
+            <button data-testid="auth-submit" type="submit" disabled={authBusy}
+              style={{ width: '100%', padding: '10px', backgroundColor: authBusy ? '#93c5fd' : '#2563eb', color: 'white', border: 'none', borderRadius: '8px', fontSize: '14px', fontWeight: 500, cursor: authBusy ? 'default' : 'pointer' }}>
+              {authBusy ? '请稍候…' : authMode === 'login' ? '登录' : '注册并登录'}
+            </button>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '14px' }}>
+              <button data-testid="auth-switch" type="button" onClick={() => { setAuthMode(m => (m === 'login' ? 'register' : 'login')); setAuthError('') }}
+                style={{ border: 'none', background: 'none', color: '#2563eb', fontSize: '12px', cursor: 'pointer', padding: 0 }}>
+                {authMode === 'login' ? '没有账号？创建账号' : '已有账号？去登录'}
+              </button>
+              <button data-testid="auth-close" type="button" onClick={() => setAuthOpen(false)}
+                style={{ border: 'none', background: 'none', color: '#9ca3af', fontSize: '12px', cursor: 'pointer', padding: 0 }}>取消</button>
+            </div>
+          </form>
         </div>
       )}
 

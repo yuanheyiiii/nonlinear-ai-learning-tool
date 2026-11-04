@@ -47,6 +47,43 @@ async function mockChat(page, chunks = ['这是', '测试回答。']) {
   return requests
 }
 
+/** 每次跑测试都用新用户名，服务端库可以长期累积而不互相干扰 */
+function uniqueName(prefix) {
+  return `${prefix}${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`
+}
+
+/** 注册并登录一个新账号 */
+async function registerAccount(page, username) {
+  await page.getByTestId('auth-open').click()
+  await expect(page.getByTestId('auth-modal')).toBeVisible()
+  await page.getByTestId('auth-switch').click()
+  await page.getByTestId('auth-username').fill(username)
+  await page.getByTestId('auth-password').fill('password123')
+  await page.getByTestId('auth-submit').click()
+  await expect(page.getByTestId('auth-modal')).toBeHidden()
+  await expect(page.getByTestId('account-user')).toContainText(username)
+}
+
+/** 用已注册的账号登录 */
+async function loginAccount(page, username) {
+  await page.getByTestId('auth-open').click()
+  await expect(page.getByTestId('auth-modal')).toBeVisible()
+  await page.getByTestId('auth-username').fill(username)
+  await page.getByTestId('auth-password').fill('password123')
+  await page.getByTestId('auth-submit').click()
+  await expect(page.getByTestId('auth-modal')).toBeHidden()
+  await expect(page.getByTestId('account-user')).toContainText(username)
+}
+
+/** 问服务端要当前账号的存档，用来确认防抖写盘真的落库了（而不是只看界面） */
+async function serverState(page) {
+  return page.evaluate(async () => {
+    const res = await fetch('/api/save')
+    if (!res.ok) return null
+    return res.json()
+  })
+}
+
 /** 一个可控的自定义存档：根节点里放一句含高亮词的话，外加一个同名节点用来触发查重 */
 function dupState() {
   return {
@@ -1171,4 +1208,94 @@ test('模型：非法接口地址被后端拒绝，不会发起转发', { tag: [
     data: { apiKey: '', messages: [{ role: 'user', content: 'hi' }], baseUrl: 'http://127.0.0.1:1/v1', model: 'm' },
   })
   expect(local.status()).toBe(502)
+})
+
+test('账号：注册后可登录，退出后回到本地模式', { tag: ['@F-40'] }, async ({ page }) => {
+  const username = uniqueName('acc')
+  await seed(page)
+  await page.goto('/')
+
+  // 未登录：本地模式
+  await expect(page.getByTestId('auth-open')).toBeVisible()
+  await expect(page.getByTestId('account-user')).toHaveCount(0)
+
+  // 注册校验：密码太短会被挡下，账号不会建成
+  await page.getByTestId('auth-open').click()
+  await page.getByTestId('auth-switch').click()
+  await page.getByTestId('auth-username').fill(uniqueName('short'))
+  await page.getByTestId('auth-password').fill('123')
+  await page.getByTestId('auth-submit').click()
+  await expect(page.getByTestId('auth-error')).toContainText('至少 8 位')
+  await page.getByTestId('auth-close').click()
+
+  // 正常注册
+  await registerAccount(page, username)
+  await expect(page.getByTestId('sync-status')).toHaveText('已同步')
+
+  // 刷新后会话还在，不用重新登录
+  await page.reload()
+  await expect(page.getByTestId('account-user')).toContainText(username)
+
+  // 退出：回到本地模式，且本机不残留该账号的缓存
+  await page.getByTestId('auth-logout').click()
+  await expect(page.getByTestId('auth-open')).toBeVisible()
+  await expect(page.getByTestId('account-user')).toHaveCount(0)
+  expect(await page.evaluate(k => localStorage.getItem(k), STORAGE_KEY)).toBeNull()
+})
+
+test('账号：登录后存档写入服务端，清掉本机缓存仍能恢复', { tag: ['@F-41'] }, async ({ page }) => {
+  const username = uniqueName('sync')
+  await seed(page)
+  await mockChat(page, ['服务端', '回答。'])
+  await page.goto('/')
+  await registerAccount(page, username)
+
+  await page.getByTestId('welcome-input').fill('服务端同步的节点')
+  await page.getByTestId('welcome-send').click()
+  await expect(node(page, '服务端同步的节点')).toHaveCount(1)
+
+  // 防抖写盘是 400ms，等到服务端真的有了这条大纲
+  await expect.poll(async () => {
+    const payload = await serverState(page)
+    return (payload?.state?.outline || []).some(n => n.name === '服务端同步的节点')
+  }).toBe(true)
+
+  // 把本地缓存全清掉，只剩 Cookie：刷新后的内容只能来自服务端
+  await page.evaluate(() => localStorage.clear())
+  await page.reload()
+  await expect(node(page, '服务端同步的节点')).toHaveCount(1)
+  await expect(page.getByTestId('msg-user').last()).toContainText('服务端同步的节点')
+})
+
+test('账号：不同账号的大纲与对话互相隔离', { tag: ['@F-41'] }, async ({ page }) => {
+  const userA = uniqueName('a')
+  const userB = uniqueName('b')
+  await seed(page)
+  await mockChat(page, ['A 的回答。'])
+  await page.goto('/')
+
+  await registerAccount(page, userA)
+  await page.getByTestId('welcome-input').fill('A 的私人笔记')
+  await page.getByTestId('welcome-send').click()
+  await expect(node(page, 'A 的私人笔记')).toHaveCount(1)
+  await expect.poll(async () => {
+    const payload = await serverState(page)
+    return (payload?.state?.outline || []).some(n => n.name === 'A 的私人笔记')
+  }).toBe(true)
+
+  // 换账号：看不到 A 的内容
+  await page.getByTestId('auth-logout').click()
+  await expect(node(page, 'A 的私人笔记')).toHaveCount(0)
+  await registerAccount(page, userB)
+  await expect(page.getByTestId('welcome')).toBeVisible()
+  await expect(node(page, 'A 的私人笔记')).toHaveCount(0)
+  // B 的存档里不能出现 A 的节点
+  const bOutline = (await serverState(page))?.state?.outline || []
+  expect(bOutline.some(n => n.name === 'A 的私人笔记')).toBe(false)
+
+  // 回到 A：内容还在
+  await page.getByTestId('auth-logout').click()
+  await loginAccount(page, userA)
+  await expect(node(page, 'A 的私人笔记')).toHaveCount(1)
+  await expect(page.getByTestId('msg-user').last()).toContainText('A 的私人笔记')
 })

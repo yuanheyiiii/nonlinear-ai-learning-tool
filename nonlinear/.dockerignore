@@ -1,0 +1,10 @@
+node_modules
+.next
+test-results
+playwright-report
+tests
+data
+*.db
+*.db-wal
+*.db-shm
+deepworks

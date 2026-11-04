@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { defineConfig } from '@playwright/test'
 
 // 测试专用端口，避免和本地正在运行的 3000/3100 冲突
@@ -22,6 +23,8 @@ export default defineConfig({
   },
   webServer: {
     command: `npm run build && npx next start -p ${PORT}`,
+    // 测试用一个独立的小库，别把开发和演示数据写脏
+    env: { DATABASE_PATH: process.env.DATABASE_PATH || path.join(process.cwd(), '.next', 'e2e.db') },
     url: `http://127.0.0.1:${PORT}`,
     reuseExistingServer: true,
     timeout: 180_000,

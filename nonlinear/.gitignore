@@ -44,3 +44,9 @@ next-env.d.ts
 /test-results/
 /playwright-report/
 /blob-report/
+
+# 本地 SQLite 存档
+/data/
+*.db
+*.db-wal
+*.db-shm
