@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import { test, expect } from '@playwright/test'
 
 const STORAGE_KEY = 'nonlinear-outline-v1'
@@ -1332,4 +1333,53 @@ test('账号：不同账号的大纲与对话互相隔离', { tag: ['@F-41'] }, 
   await loginAccount(page, userA)
   await expect(node(page, 'A 的私人笔记')).toHaveCount(1)
   await expect(page.getByTestId('msg-user').last()).toContainText('A 的私人笔记')
+})
+
+test('导出：把大纲下载成 SVG 思维导图', { tag: ['@F-42'] }, async ({ page }) => {
+  await seed(page, {
+    state: {
+      version: 1,
+      outline: [
+        {
+          id: 'r1',
+          name: '贝叶斯优化',
+          children: [
+            { id: 'c1', name: '高斯过程', children: [] },
+            { id: 'c2', name: '采集函数', children: [] },
+            { id: 'c3', name: 'A & B', children: [] },
+          ],
+        },
+      ],
+      openTabs: ['r1'],
+      panes: [{ id: 'pane-1', tabId: 'r1' }],
+      activePaneId: 'pane-1',
+      welcome: false,
+    },
+  })
+  await page.goto('/')
+
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('export-svg').click(),
+  ])
+
+  expect(download.suggestedFilename()).toMatch(/贝叶斯优化 思维导图 \d{4}-\d{2}-\d{2}\.svg$/)
+  const svg = fs.readFileSync(await download.path(), 'utf8')
+
+  // 是矢量图，且根/子节点都在里面
+  expect(svg.startsWith('<svg')).toBe(true)
+  expect(svg).toContain('xmlns="http://www.w3.org/2000/svg"')
+  expect(svg).toContain('贝叶斯优化')
+  expect(svg).toContain('高斯过程')
+  expect(svg).toContain('采集函数')
+
+  // 结构：4 个节点、根 1 个、一级子节点 3 个、连线 3 条
+  expect(svg.match(/class="node"/g)).toHaveLength(4)
+  expect(svg.match(/data-depth="0"/g)).toHaveLength(1)
+  expect(svg.match(/data-depth="1"/g)).toHaveLength(3)
+  expect(svg.match(/<path /g)).toHaveLength(3)
+
+  // 特殊字符要转义，否则 SVG 直接解析失败
+  expect(svg).toContain('A &amp; B')
+  expect(svg).not.toContain('A & B')
 })

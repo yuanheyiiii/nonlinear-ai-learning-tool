@@ -529,6 +529,145 @@ function MarkdownView({ text, highlights, onTermClick }) {
 }
 
 /* ============================================================
+   导出：把大纲画成 SVG 思维导图
+   ============================================================ */
+
+const SVG_FONT = "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif"
+const SVG_NODE_STYLES = [
+  { fill: '#1d4ed8', stroke: '#1e40af', text: '#ffffff' },
+  { fill: '#eff6ff', stroke: '#bfdbfe', text: '#1e3a8a' },
+  { fill: '#f5f3ff', stroke: '#ddd6fe', text: '#5b21b6' },
+  { fill: '#ecfdf5', stroke: '#a7f3d0', text: '#065f46' },
+  { fill: '#fffbeb', stroke: '#fde68a', text: '#92400e' },
+  { fill: '#fdf2f8', stroke: '#fbcfe8', text: '#9d174d' },
+]
+
+function escapeXml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',
+  }[ch]))
+}
+
+/** 估算文本宽度：中文/全角按 1 个字号宽，emoji 略宽，西文窄一些 */
+function textWidth(text, fontSize) {
+  let width = 0
+  for (const ch of String(text)) {
+    if (/\p{Extended_Pictographic}/u.test(ch)) width += fontSize * 1.15
+    else if (/\p{Script=Han}/u.test(ch) || /[\u3000-\u303f\uff00-\uffef]/.test(ch)) width += fontSize
+    else if (ch === ' ') width += fontSize * 0.32
+    else width += fontSize * 0.58
+  }
+  return width
+}
+
+/**
+ * 横向树布局：根在左，子树向右展开。
+ * 每个节点先算出子树所需高度，再自上而下依次压实，父节点垂直居中于子树。
+ */
+function buildMindMapSvg(outline) {
+  const PAD = 44
+  const GAP_X = 58
+  const GAP_Y = 18
+  const items = []
+  const roots = []
+
+  function collect(list, depth, parent) {
+    for (const node of list || []) {
+      const name = String(node?.name || '未命名')
+      const fontSize = depth === 0 ? 16 : 14
+      const item = {
+        id: node?.id,
+        name,
+        depth,
+        parent,
+        fontSize,
+        w: Math.max(64, Math.round(textWidth(name, fontSize)) + 30),
+        h: depth === 0 ? 42 : 36,
+        children: [],
+      }
+      items.push(item)
+      if (parent) parent.children.push(item)
+      else roots.push(item)
+      collect(node?.children, depth + 1, item)
+    }
+  }
+  collect(outline, 0, null)
+  if (items.length === 0) return null
+
+  const maxDepth = items.reduce((m, item) => Math.max(m, item.depth), 0)
+  const colWidth = new Array(maxDepth + 1).fill(0)
+  for (const item of items) colWidth[item.depth] = Math.max(colWidth[item.depth], item.w)
+
+  const colX = new Array(maxDepth + 1).fill(0)
+  for (let d = 1; d <= maxDepth; d++) colX[d] = colX[d - 1] + colWidth[d - 1] + GAP_X
+
+  function measure(item) {
+    if (item.children.length === 0) {
+      item.subH = item.h
+      return item.subH
+    }
+    const kids = item.children.reduce((sum, child) => sum + measure(child), 0) + GAP_Y * (item.children.length - 1)
+    item.subH = Math.max(item.h, kids)
+    return item.subH
+  }
+
+  function place(item, top) {
+    item.x = PAD + colX[item.depth]
+    item.cy = top + item.subH / 2
+    if (item.children.length === 0) return
+    const kidsH = item.children.reduce((sum, child) => sum + child.subH, 0) + GAP_Y * (item.children.length - 1)
+    let cursor = item.cy - kidsH / 2
+    for (const child of item.children) {
+      place(child, cursor)
+      cursor += child.subH + GAP_Y
+    }
+  }
+
+  let top = PAD
+  for (const root of roots) {
+    measure(root)
+    place(root, top)
+    top += root.subH + GAP_Y * 2
+  }
+
+  const width = PAD * 2 + colX[maxDepth] + colWidth[maxDepth]
+  const height = Math.max(PAD * 2 + 60, top + PAD - GAP_Y * 2)
+  const title = roots.length === 1 ? roots[0].name : '学习大纲'
+
+  const edges = []
+  const boxes = []
+  for (const item of items) {
+    const parent = item.parent
+    if (parent) {
+      const x1 = parent.x + parent.w
+      const y1 = parent.cy
+      const x2 = item.x
+      const y2 = item.cy
+      const bend = Math.max(24, (x2 - x1) * 0.45)
+      edges.push(`<path d="M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}" fill="none" stroke="#cbd5e1" stroke-width="1.6"/>`)
+    }
+    const style = SVG_NODE_STYLES[Math.min(item.depth, SVG_NODE_STYLES.length - 1)]
+    boxes.push(
+      `<g class="node" data-depth="${item.depth}" data-name="${escapeXml(item.name)}">` +
+        `<rect x="${item.x}" y="${item.cy - item.h / 2}" width="${item.w}" height="${item.h}" rx="9" fill="${style.fill}" stroke="${style.stroke}" stroke-width="1.4"/>` +
+        `<text x="${item.x + item.w / 2}" y="${item.cy}" text-anchor="middle" dominant-baseline="central" font-size="${item.fontSize}" font-weight="${item.depth === 0 ? 700 : 500}" fill="${style.text}">${escapeXml(item.name)}</text>` +
+      `</g>`
+    )
+  }
+
+  const svg = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="${SVG_FONT}">`,
+    `<title>${escapeXml(title)}</title>`,
+    `<rect width="100%" height="100%" fill="#ffffff"/>`,
+    ...edges,
+    ...boxes,
+    `</svg>`,
+  ].join('\n')
+
+  return { svg, title, width, height }
+}
+
+/* ============================================================
    知识图谱：把模型返回的 nodes/edges 画成真正的图
    ============================================================ */
 
@@ -898,6 +1037,22 @@ export default function Home() {
     setTestStatus(null)
   }
 
+  function exportMindMapSvg() {
+    const result = buildMindMapSvg(outline)
+    if (!result) return
+    const stamp = new Date().toISOString().slice(0, 10)
+    const safeTitle = result.title.replace(/[\\/:*?"<>|\n\r]+/g, ' ').trim().slice(0, 40) || '思维导图'
+    const blob = new Blob([result.svg], { type: 'image/svg+xml;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${safeTitle} 思维导图 ${stamp}.svg`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
   function clearLocalData() {
     if (!window.confirm('确定清空本机保存的大纲、对话和分屏布局吗？此操作不可撤销。')) return
     try { localStorage.removeItem(STORAGE_KEY) } catch {}
@@ -979,9 +1134,19 @@ export default function Home() {
   const skipSaveRef = useRef(false)
   const loggingOutRef = useRef(false)
 
-  function applySavedState(saved) {
+  function normalizeTree(list) {
+  if (!Array.isArray(list)) return []
+  return list.map(node => ({
+    ...node,
+    name: String(node?.name ?? '未命名'),
+    messages: Array.isArray(node?.messages) ? node.messages : [],
+    children: normalizeTree(node?.children),
+  }))
+}
+
+function applySavedState(saved) {
     if (!saved || saved.version !== STORAGE_VERSION) return false
-    const nodes = Array.isArray(saved.outline) ? saved.outline : []
+    const nodes = normalizeTree(saved.outline)
     setOutline(nodes)
 
     // 只恢复仍然存在的节点，避免删掉节点后留下悬空标签
@@ -1860,6 +2025,9 @@ export default function Home() {
         <div style={{ padding: '16px 8px 0', flexShrink: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', paddingLeft: '8px' }}>
             <h2 style={{ fontSize: '12px', fontWeight: 'bold', color: '#6b7280', margin: 0, letterSpacing: '0.05em' }}>学习大纲</h2>
+            <button data-testid="export-svg" onClick={exportMindMapSvg} disabled={outline.length === 0}
+              title={outline.length === 0 ? '大纲还是空的' : '导出为 SVG 思维导图'}
+              style={{ width: '22px', height: '22px', padding: 0, border: '1px solid #e5e7eb', borderRadius: '6px', backgroundColor: 'white', color: outline.length === 0 ? '#d1d5db' : '#6b7280', fontSize: '13px', lineHeight: 1, cursor: outline.length === 0 ? 'default' : 'pointer' }}>↓</button>
             <button data-testid="sidebar-collapse" onClick={() => setOutlineCollapsed(true)} title="折叠大纲"
               style={{ width: '22px', height: '22px', padding: 0, border: '1px solid #e5e7eb', borderRadius: '6px', backgroundColor: 'white', color: '#6b7280', fontSize: '12px', lineHeight: 1, cursor: 'pointer' }}>«</button>
           </div>
