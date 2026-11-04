@@ -297,7 +297,8 @@ function findMessages(nodes, id) {
     if (n.id === id) return n.messages
     if (n.children && n.children.length > 0) {
       const f = findMessages(n.children, id)
-      if (f) return f
+      // 注意：空数组也是真值，必须按长度判断，否则遇到第一个带子节点的节点就提前返回
+      if (f.length > 0) return f
     }
   }
   return []
@@ -626,9 +627,12 @@ export default function Home() {
   }
 
   // ===== 标签页 / 分屏 =====
-  const [openTabs, setOpenTabs] = useState(['1', '2'])
-  const [panes, setPanes] = useState([{ id: 'pane-1', tabId: '2' }])
+  const [openTabs, setOpenTabs] = useState([])
+  const [panes, setPanes] = useState([{ id: 'pane-1', tabId: null }])
   const [activePaneId, setActivePaneId] = useState('pane-1')
+  // 欢迎页：没有打开任何标签时展示；点节点或发消息后进入对话
+  const [welcome, setWelcome] = useState(true)
+  const [welcomeInput, setWelcomeInput] = useState('')
   const [splitRatio, setSplitRatio] = useState(50)
 
   // ===== 大纲侧边栏：宽度可拖拽、可折叠 =====
@@ -677,6 +681,7 @@ export default function Home() {
           ? saved.openTabs.filter(id => !!findNodeById(nodes, id))
           : []
         setOpenTabs(validTabs)
+        setWelcome(typeof saved.welcome === 'boolean' ? saved.welcome : validTabs.length === 0)
 
         const rawPanes = Array.isArray(saved.panes) ? saved.panes : []
         const validPanes = rawPanes.map(p => ({
@@ -712,12 +717,12 @@ export default function Home() {
         localStorage.setItem(STORAGE_KEY, JSON.stringify({
           version: STORAGE_VERSION,
           outline, openTabs, panes, activePaneId, splitRatio, highlights,
-          outlineWidth, outlineCollapsed, collapsedIds,
+          outlineWidth, outlineCollapsed, collapsedIds, welcome,
         }))
       } catch {}
     }, 400)
     return () => clearTimeout(timer)
-  }, [hydrated, outline, openTabs, panes, activePaneId, splitRatio, highlights, outlineWidth, outlineCollapsed, collapsedIds])
+  }, [hydrated, outline, openTabs, panes, activePaneId, splitRatio, highlights, outlineWidth, outlineCollapsed, collapsedIds, welcome])
 
   const menuRef = useRef(null)
   const tabsBarRef = useRef(null)
@@ -787,6 +792,7 @@ export default function Home() {
 
   // ===== 标签 / pane 开关 =====
   function openInPane(nodeId, paneId = activePaneId) {
+    setWelcome(false)
     expandAncestors(nodeId)
     setOpenTabs(prev => prev.includes(nodeId) ? prev : [...prev, nodeId])
     setPanes(prev => prev.map(p => p.id === paneId ? { ...p, tabId: nodeId } : p))
@@ -1191,6 +1197,37 @@ export default function Home() {
     startRename(newId, name)
   }
 
+  // ===== 自由对话：欢迎页开聊，对话落成一个新的根节点 =====
+  const welcomeSuggestions = useMemo(() => {
+    const names = outline.map(n => plainName(n.name)).filter(Boolean)
+    const [a = '这个主题', b = a] = names
+    return [
+      `用一个生活里的例子解释${a}`,
+      `${b}和我正在学的内容有什么关系？`,
+      `帮我把${a}拆成一周的学习计划`,
+    ]
+  }, [outline])
+
+  function startFreeChat(text) {
+    const raw = (text || '').trim()
+    if (!raw) return
+    if (!apiKey && llmConfig.provider !== 'ollama') { setShowSettings(true); return }
+
+    // 标题取第一行有内容的文字，去掉 Markdown 记号，太长就截断
+    const firstLine = raw.split('\n').map(l => l.replace(/^[#>*\-\s]+/, '').trim()).find(Boolean) || '新对话'
+    const title = firstLine.length > 18 ? firstLine.slice(0, 18) + '…' : firstLine
+    const name = generateUniqueName(outline, title)
+    const newId = 'n-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6)
+    const node = { id: newId, name, children: [], messages: [] }
+
+    setOutline(prev => [...prev, node])
+    setCollapsedIds(prev => prev.filter(id => id !== newId))
+    openInPane(newId)
+    setWelcome(false)
+    setWelcomeInput('')
+    sendMessage(newId, raw)
+  }
+
   // ===== 🤖 发送消息（流式） =====
   async function sendMessage(tabId, text) {
     if (!text.trim() || !tabId) return
@@ -1362,6 +1399,18 @@ export default function Home() {
               style={{ width: '22px', height: '22px', padding: 0, border: '1px solid #e5e7eb', borderRadius: '6px', backgroundColor: 'white', color: '#6b7280', fontSize: '12px', lineHeight: 1, cursor: 'pointer' }}>«</button>
           </div>
 
+          <button data-testid="new-chat" onClick={() => { setWelcome(true); changeSearchQuery('') }} title="开启一段自由对话"
+            style={{
+              width: 'calc(100% - 16px)', margin: '0 8px 10px', padding: '8px 12px', boxSizing: 'border-box',
+              display: 'flex', alignItems: 'center', gap: '8px',
+              border: '1px solid #e5e7eb', borderRadius: '8px', backgroundColor: welcome ? '#eff6ff' : 'white',
+              color: welcome ? '#1d4ed8' : '#374151', fontSize: '13px', fontWeight: 500, cursor: 'pointer', textAlign: 'left'
+            }}
+            onMouseEnter={e => { if (!welcome) e.currentTarget.style.backgroundColor = '#f9fafb' }}
+            onMouseLeave={e => { if (!welcome) e.currentTarget.style.backgroundColor = 'white' }}>
+            <span style={{ fontSize: '15px', lineHeight: 1 }}>＋</span> 新建对话
+          </button>
+
           {/* 搜索框：节点名称 + 聊天记录 */}
           <div style={{ paddingLeft: '8px', paddingRight: '8px', marginBottom: '12px' }}>
             <div style={{ position: 'relative' }}>
@@ -1505,6 +1554,11 @@ export default function Home() {
 
       {/* ===== 右侧主区域 ===== */}
       <main style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        {welcome ? (
+          <WelcomePanel value={welcomeInput} onChange={setWelcomeInput} onSend={startFreeChat}
+            hasKey={!!apiKey || llmConfig.provider === 'ollama'} suggestions={welcomeSuggestions} />
+        ) : (
+        <>
         <div ref={tabsBarRef} style={{ display: 'flex', backgroundColor: '#f3f4f6', borderBottom: '1px solid #e5e7eb', padding: '8px 8px 0 8px', gap: '4px', overflowX: 'auto', flexShrink: 0 }}>
           {openTabs.map(tabId => {
             const name = plainName(findNodeName(outline, tabId))
@@ -1566,6 +1620,8 @@ export default function Home() {
             </>
           )}
         </div>
+        </>
+        )}
       </main>
 
       {/* 划词「标记」按钮 */}
@@ -1752,6 +1808,70 @@ export default function Home() {
           拖到另一个分屏上松手，交换位置
         </div>
       )}
+    </div>
+  )
+}
+
+/* ============================================================
+   欢迎页：不绑定节点，直接开一段自由对话
+   ============================================================ */
+function WelcomePanel({ value, onChange, onSend, hasKey, suggestions }) {
+  const inputRef = useRef(null)
+  const canSend = !!value.trim()
+
+  useEffect(() => { inputRef.current?.focus() }, [])
+
+  function submit() {
+    if (!canSend) return
+    onSend(value)
+  }
+
+  return (
+    <div data-testid="welcome" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', backgroundColor: '#f9fafb' }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '32px 24px 8px' }}>
+        <div style={{ fontSize: '12px', color: '#9ca3af', letterSpacing: '0.18em', marginBottom: '12px' }}>非线性学习</div>
+        <h1 style={{ fontSize: '28px', fontWeight: 700, color: '#111827', margin: '0 0 10px', letterSpacing: '-0.01em' }}>今天想搞懂什么？</h1>
+        <p style={{ fontSize: '13px', color: '#6b7280', margin: '0 0 26px', lineHeight: 1.7, textAlign: 'center' }}>
+          直接开聊，不用先建节点；这段对话会自动成为左侧大纲里的一个新节点。
+        </p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', justifyContent: 'center', maxWidth: '760px' }}>
+          {suggestions.map(text => (
+            <button key={text} data-testid="welcome-suggestion" onClick={() => { onChange(text); inputRef.current?.focus() }}
+              style={{
+                padding: '8px 14px', borderRadius: '999px', border: '1px solid #e5e7eb', backgroundColor: 'white',
+                color: '#374151', fontSize: '13px', cursor: 'pointer', maxWidth: '360px',
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
+              }}
+              onMouseEnter={e => e.currentTarget.style.borderColor = '#bfdbfe'}
+              onMouseLeave={e => e.currentTarget.style.borderColor = '#e5e7eb'}>{text}</button>
+          ))}
+        </div>
+      </div>
+
+      <div style={{ padding: '0 24px 22px', display: 'flex', justifyContent: 'center', flexShrink: 0 }}>
+        <div style={{
+          width: '100%', maxWidth: '760px', border: '1px solid #e5e7eb', borderRadius: '18px',
+          backgroundColor: 'white', boxShadow: '0 10px 28px rgba(15,23,42,0.07)', padding: '12px 14px'
+        }}>
+          <textarea ref={inputRef} data-testid="welcome-input" rows={2} value={value}
+            onChange={e => onChange(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() } }}
+            placeholder={hasKey ? '输入你的问题，Enter 发送…' : '先配置模型 API Key，再开始对话'}
+            style={{
+              width: '100%', boxSizing: 'border-box', border: 'none', outline: 'none', resize: 'none',
+              backgroundColor: 'transparent', color: '#1f2937', fontSize: '14px', lineHeight: 1.7, maxHeight: '180px'
+            }} />
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px' }}>
+            <span style={{ fontSize: '11px', color: '#9ca3af' }}>Enter 发送 · Shift + Enter 换行</span>
+            <button data-testid="welcome-send" onClick={submit} disabled={!canSend} title="开始对话"
+              style={{
+                width: '32px', height: '32px', borderRadius: '50%', border: 'none', lineHeight: 1,
+                backgroundColor: canSend ? '#2563eb' : '#e5e7eb', color: 'white', fontSize: '15px',
+                cursor: canSend ? 'pointer' : 'default', transition: 'background-color 0.15s'
+              }}>↑</button>
+          </div>
+        </div>
+      </div>
     </div>
   )
 }

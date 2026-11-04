@@ -22,6 +22,14 @@ function node(page, name) {
   return page.locator(`[data-testid="outline-node"][data-node-name="${name}"]`)
 }
 
+/** 打开示例里的「贝叶斯优化 + 高斯过程」两个标签，模拟旧的默认首屏 */
+async function openDefaultTabs(page) {
+  await node(page, '贝叶斯优化').click()
+  await node(page, '高斯过程').click()
+  await expect(page.getByTestId('tab')).toHaveCount(2)
+  await expect(page.getByTestId('pane-title')).toContainText('高斯过程')
+}
+
 /** 拦截 /api/chat，用假的 SSE 流代替真实模型调用，测试不花钱、不依赖网络 */
 async function mockChat(page, chunks = ['这是', '测试回答。']) {
   const requests = []
@@ -84,6 +92,37 @@ test('首屏：渲染示例大纲，无 Key 时自动弹出设置窗', { tag: ['
   await expect(page.getByTestId('outline-node')).toHaveCount(5)
   await expect(page.getByTestId('outline')).toContainText('贝叶斯优化')
   await expect(page.getByTestId('outline')).toContainText('神经网络基础')
+  // 主区域停在欢迎页，不预先打开标签
+  await expect(page.getByTestId('welcome')).toBeVisible()
+  await expect(page.getByTestId('tab')).toHaveCount(0)
+})
+
+test('自由对话：欢迎页直接开聊，并自动生成一个根节点', { tag: ['@F-39'] }, async ({ page }) => {
+  await seed(page)
+  await mockChat(page, ['先从这里', '开始。'])
+  await page.goto('/')
+
+  // 首屏是欢迎页：有大输入框和示例提示，没有标签
+  await expect(page.getByTestId('welcome')).toBeVisible()
+  await expect(page.getByTestId('welcome-input')).toBeVisible()
+  await expect(page.getByTestId('welcome-suggestion')).toHaveCount(3)
+  await expect(page.getByTestId('tab')).toHaveCount(0)
+
+  // 直接开聊：自动成为新的根节点，标题取第一行
+  await page.getByTestId('welcome-input').fill('我想从头理解贝叶斯优化')
+  await page.getByTestId('welcome-send').click()
+
+  await expect(page.getByTestId('welcome')).toBeHidden()
+  await expect(node(page, '我想从头理解贝叶斯优化')).toHaveCount(1)
+  await expect(page.getByTestId('tab')).toHaveCount(1)
+  await expect(page.getByTestId('tab')).toHaveAttribute('data-tab-name', '我想从头理解贝叶斯优化')
+  await expect(page.getByTestId('msg-user').last()).toHaveText('我想从头理解贝叶斯优化')
+  await expect(page.getByTestId('msg-ai').last()).toContainText('先从这里开始。')
+
+  // 点「新建对话」回到欢迎页，原节点仍保留在大纲里
+  await page.getByTestId('new-chat').click()
+  await expect(page.getByTestId('welcome')).toBeVisible()
+  await expect(node(page, '我想从头理解贝叶斯优化')).toHaveCount(1)
 })
 
 test('设置 Key：保存后写入 localStorage 并显示已配置', { tag: ['@F-02'] }, async ({ page }) => {
@@ -100,10 +139,12 @@ test('大纲点选：点击节点会新增标签页并切换对话区', { tag: [
   await seed(page)
   await page.goto('/')
 
-  await expect(page.getByTestId('tab')).toHaveCount(2)
+  await expect(page.getByTestId('welcome')).toBeVisible()
+  await expect(page.getByTestId('tab')).toHaveCount(0)
   await page.getByTestId('outline-node').filter({ hasText: '代理函数' }).click()
 
-  await expect(page.getByTestId('tab')).toHaveCount(3)
+  await expect(page.getByTestId('welcome')).toBeHidden()
+  await expect(page.getByTestId('tab')).toHaveCount(1)
   await expect(page.getByTestId('pane')).toContainText('代理函数')
   await expect(page.getByTestId('messages')).toContainText('还没有对话')
 })
@@ -148,7 +189,7 @@ test('持久化：刷新后大纲、对话、标签都还在', { tag: ['@F-25'] 
   await page.reload()
 
   await expect(page.getByTestId('msg-user').last()).toHaveText('这条消息刷新后应该还在')
-  await expect(page.getByTestId('tab')).toHaveCount(2)
+  await expect(page.getByTestId('tab')).toHaveCount(1)
   await expect(page.getByTestId('pane')).toContainText('高斯过程')
 })
 
@@ -374,6 +415,7 @@ test('大纲：长按拖拽把节点改为子节点', { tag: ['@F-09'] }, async 
 test('标签：点 × 关闭标签且不会自动重开', { tag: ['@F-16'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
+  await openDefaultTabs(page)
   await expect(page.getByTestId('tab')).toHaveCount(2)
 
   await page.locator('[data-testid="tab"][data-tab-name="贝叶斯优化"] [data-testid="tab-close"]').click()
@@ -387,6 +429,7 @@ test('标签：点 × 关闭标签且不会自动重开', { tag: ['@F-16'] }, as
 test('标签：拖拽可调整顺序', { tag: ['@F-17'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
+  await openDefaultTabs(page)
 
   const second = await page.locator('[data-testid="tab"][data-tab-name="高斯过程"]').boundingBox()
   const first = await page.locator('[data-testid="tab"][data-tab-name="贝叶斯优化"]').boundingBox()
@@ -415,6 +458,7 @@ async function splitByDrag(page, tabName) {
 test('分屏：标签下拖开分屏，并可关闭分屏', { tag: ['@F-18', '@F-19'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
+  await openDefaultTabs(page)
 
   await splitByDrag(page, '贝叶斯优化')
   await expect(page.getByTestId('pane-title').first()).toContainText('贝叶斯优化')
@@ -428,6 +472,7 @@ test('分屏：标签下拖开分屏，并可关闭分屏', { tag: ['@F-18', '@F
 test('分屏：拖拽分隔条调整左右比例', { tag: ['@F-20'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
+  await openDefaultTabs(page)
   await splitByDrag(page, '贝叶斯优化')
 
   const before = (await page.getByTestId('pane').first().boundingBox()).width
@@ -445,6 +490,7 @@ test('分屏：拖拽分隔条调整左右比例', { tag: ['@F-20'] }, async ({ 
 test('分屏：拖拽标题栏交换左右内容', { tag: ['@F-21'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
+  await openDefaultTabs(page)
   await splitByDrag(page, '贝叶斯优化')
   await expect(page.getByTestId('pane-title').first()).toContainText('贝叶斯优化')
 
@@ -474,6 +520,7 @@ test('输入：空内容不发送，回车发送，生成中禁用', { tag: ['@F
     })
   })
   await page.goto('/')
+  await openDefaultTabs(page)
 
   const before = await page.getByTestId('msg-user').count()
   await page.getByTestId('send').click()
@@ -528,6 +575,7 @@ test('请求失败：显示错误气泡并区分原因', { tag: ['@F-24'] }, asy
     body: JSON.stringify(reply.body),
   }))
   await page.goto('/')
+  await openDefaultTabs(page)
 
   const ask = async text => {
     await page.getByTestId('chat-input').fill(text)
@@ -646,6 +694,7 @@ async function highlightedOrdinals(page, needle) {
 test('划词：选中文字出现标记按钮并高亮该词', { tag: ['@F-27'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
+  await openDefaultTabs(page)
 
   await selectInAnswer(page, 'Markdown')
   await expect(page.getByTestId('marker-btn')).toBeVisible()
@@ -791,6 +840,7 @@ test('划词：四种颜色可选，可换色且刷新后保持', { tag: ['@F-38
 test('划词：同一个词重复标记只保留一次', { tag: ['@F-28'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
+  await openDefaultTabs(page)
 
   await selectInAnswer(page, 'Markdown')
   await page.getByTestId('marker-btn').click()
@@ -828,6 +878,7 @@ test('知识图谱：弹窗流式展示生成结果', { tag: ['@F-29'] }, async 
 test('高亮词：点击可加入大纲或删除标记', { tag: ['@F-30'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
+  await openDefaultTabs(page)
 
   await selectInAnswer(page, 'Markdown')
   await page.getByTestId('marker-btn').click()
@@ -896,6 +947,7 @@ test('大纲：右键可新建空白子节点并直接命名', { tag: ['@F-31'] 
 test('大纲：有子节点的层级可收起展开，状态随存档保留', { tag: ['@F-32'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
+  await openDefaultTabs(page)
   await expect(node(page, '高斯过程')).toHaveCount(1)
 
   const toggle = node(page, '贝叶斯优化').locator('[data-testid="node-toggle"]')
@@ -932,6 +984,7 @@ test('大纲：有子节点的层级可收起展开，状态随存档保留', { 
 test('搜索：可查节点名称与聊天记录并定位', { tag: ['@F-33'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
+  await openDefaultTabs(page)
   const input = page.getByTestId('search-input')
 
   // 节点名称命中：回车打开第一条，并清空搜索
@@ -1068,6 +1121,7 @@ test('模型：可切换服务商预设或自定义兼容接口', { tag: ['@F-36
   await page.getByTestId('key-input').fill('sk-moon')
   await page.getByTestId('save-key').click()
   await expect(page.getByTestId('settings-modal')).toBeHidden()
+  await node(page, '高斯过程').click()
 
   // 配置写入本地，并随请求发到后端
   const savedCfg = await page.evaluate(k => JSON.parse(localStorage.getItem(k)), 'nonlinear_llm_config_v1')
