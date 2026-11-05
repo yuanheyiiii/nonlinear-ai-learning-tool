@@ -789,12 +789,84 @@ function treeEdgePath(parent, item) {
   return `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`
 }
 
+function cubicPointAt(p0, p1, p2, p3, t) {
+  const mt = 1 - t
+  const a = mt * mt * mt
+  const b = 3 * mt * mt * t
+  const c = 3 * mt * t * t
+  const d = t * t * t
+  return {
+    x: a * p0.x + b * p1.x + c * p2.x + d * p3.x,
+    y: a * p0.y + b * p1.y + c * p2.y + d * p3.y,
+  }
+}
+
+/** 跨分支关系：不同列的节点走 S 形，同列节点从右边缘绕出去；spread 让同一列的多条关系层层错开 */
+function relationPath(a, b, spread = 0) {
+  let p0, p1, p2, p3
+  if (b.x >= a.x + a.w) {
+    p0 = { x: a.x + a.w, y: a.cy }
+    p3 = { x: b.x, y: b.cy }
+    const bend = Math.max(30, (p3.x - p0.x) * 0.45)
+    p1 = { x: p0.x + bend, y: p0.y }
+    p2 = { x: p3.x - bend, y: p3.y }
+  } else if (a.x >= b.x + b.w) {
+    p0 = { x: a.x, y: a.cy }
+    p3 = { x: b.x + b.w, y: b.cy }
+    const bend = Math.max(30, (p0.x - p3.x) * 0.45)
+    p1 = { x: p0.x - bend, y: p0.y }
+    p2 = { x: p3.x + bend, y: p3.y }
+  } else {
+    // 同一列的节点：从右边缘绕出去，标签落在列右侧的空白里
+    const top = a.cy <= b.cy ? a : b
+    const bottom = a.cy <= b.cy ? b : a
+    p0 = { x: top.x + top.w, y: top.cy + top.h / 2 }
+    p3 = { x: bottom.x + bottom.w, y: bottom.cy - bottom.h / 2 }
+    const reach = 48 + spread
+    p1 = { x: p0.x + reach, y: p0.y + 14 }
+    p2 = { x: p3.x + reach, y: p3.y - 14 }
+  }
+  return {
+    d: `M ${p0.x} ${p0.y} C ${p1.x} ${p1.y}, ${p2.x} ${p2.y}, ${p3.x} ${p3.y}`,
+    mid: cubicPointAt(p0, p1, p2, p3, 0.5),
+    // 曲线最右点：画布要按它向右扩，否则关系标签会被切掉
+    maxX: Math.max(p0.x, p1.x, p2.x, p3.x),
+  }
+}
+
+/** 关系线伸出画布右边的距离，用来给 viewBox 补白 */
+function relationOverflow(layout, relations) {
+  let maxX = 0
+  relations.forEach((rel, index) => {
+    const from = layout.byId.get(rel.fromId)
+    const to = layout.byId.get(rel.toId)
+    if (!from || !to) return
+    maxX = Math.max(maxX, relationPath(from, to, index * 18).maxX)
+  })
+  return Math.max(0, Math.ceil(maxX + 18 - layout.width))
+}
+
 /** 导出：把同一份布局渲染成独立 SVG 文件 */
-function buildGraphSvg(root, floaters = []) {
+function buildGraphSvg(root, floaters = [], relations = []) {
   const layout = layoutTree(root, floaters)
   if (!layout) return null
   const edges = []
+  const links = []
   const boxes = []
+  const width = layout.width + relationOverflow(layout, relations)
+  relations.forEach((rel, index) => {
+    const from = layout.byId.get(rel.fromId)
+    const to = layout.byId.get(rel.toId)
+    if (!from || !to) return
+    const geo = relationPath(from, to, index * 18)
+    links.push(
+      `<g class="relation" data-type="${escapeXml(rel.type)}" data-from="${escapeXml(from.label)}" data-to="${escapeXml(to.label)}">` +
+        `<path d="${geo.d}" fill="none" stroke="${rel.color}" stroke-width="1.4" stroke-dasharray="5 4" opacity="0.85"/>` +
+        `<rect x="${geo.mid.x - 17}" y="${geo.mid.y - 9}" width="34" height="18" rx="9" fill="#ffffff" stroke="${rel.color}" stroke-width="1"/>` +
+        `<text x="${geo.mid.x}" y="${geo.mid.y}" text-anchor="middle" dominant-baseline="central" font-size="11" fill="${rel.color}">${escapeXml(rel.type)}</text>` +
+      `</g>`
+    )
+  })
   for (const item of layout.items) {
     const parent = item.parentId ? layout.byId.get(item.parentId) : null
     if (parent) {
@@ -816,15 +888,16 @@ function buildGraphSvg(root, floaters = []) {
   )
   const title = root.label || '知识图谱'
   const svg = [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${layout.width}" height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}" font-family="${SVG_FONT}">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${layout.height}" viewBox="0 0 ${width} ${layout.height}" font-family="${SVG_FONT}">`,
     `<title>${escapeXml(title)}</title>`,
     `<rect width="100%" height="100%" fill="#ffffff"/>`,
     ...edges,
+    ...links,
     ...boxes,
     ...floats,
     `</svg>`,
   ].join('\n')
-  return { svg, title, width: layout.width, height: layout.height }
+  return { svg, title, width, height: layout.height }
 }
 
 /* ============================================================
@@ -832,6 +905,66 @@ function buildGraphSvg(root, floaters = []) {
    ============================================================ */
 
 const GRAPH_MAX_NODES = 28
+const RELATION_LIMIT = 6
+
+// 关系类型固定成这几种，模型写别的（包括英文）都归到「相关」
+const RELATION_TYPES = [
+  { key: '前置', match: /前置|先修|预备|依赖|prerequisite/i, color: '#f59e0b' },
+  { key: '包含', match: /包含|组成|属于|contain|part of/i, color: '#10b981' },
+  { key: '对比', match: /对比|比较|区别|易混|辨析|versus|\bvs\b/i, color: '#ec4899' },
+  { key: '应用', match: /应用|用于|实践|场景|apply/i, color: '#0ea5e9' },
+  { key: '相关', match: /相关|关联|联系|有关|relat/i, color: '#8b5cf6' },
+]
+
+function relationTypeOf(raw) {
+  const text = String(raw ?? '').trim()
+  return RELATION_TYPES.find(type => type.match.test(text)) ?? RELATION_TYPES[RELATION_TYPES.length - 1]
+}
+
+/** 树里出现过的名词 → 节点，同名只取第一个 */
+function indexTreeLabels(root) {
+  const map = new Map()
+  ;(function walk(node) {
+    const key = normalizeTerm(node.label)
+    if (!map.has(key)) map.set(key, node)
+    for (const child of node.children || []) walk(child)
+  })(root)
+  return map
+}
+
+/**
+ * 跨分支关系：两端都必须是大纲名词，并且真的画进了这棵树。
+ * 自环、同一对节点（正反都算）、大纲外的名字一律丢掉，最多留 6 条。
+ */
+function parseRelations(raw, tree, termIndex) {
+  if (!Array.isArray(raw) || !raw.length) return []
+  const nodes = indexTreeLabels(tree)
+  const seen = new Set()
+  const out = []
+  for (const item of raw) {
+    if (out.length >= RELATION_LIMIT) break
+    if (!item || typeof item !== 'object') continue
+    const fromName = matchOutlineTerm(termIndex, item.from ?? item.source ?? item.a)
+    const toName = matchOutlineTerm(termIndex, item.to ?? item.target ?? item.b)
+    if (!fromName || !toName) continue
+    const from = nodes.get(normalizeTerm(fromName))
+    const to = nodes.get(normalizeTerm(toName))
+    if (!from || !to || from === to) continue
+    const key = [from.id, to.id].sort().join('|')
+    if (seen.has(key)) continue
+    seen.add(key)
+    const type = relationTypeOf(item.type ?? item.relation ?? item.label)
+    out.push({
+      id: `rel${out.length + 1}`,
+      fromId: from.id,
+      toId: to.id,
+      type: type.key,
+      color: type.color,
+      note: cleanNote(item.note ?? item.description ?? item.reason),
+    })
+  }
+  return out
+}
 
 function cleanLabel(value, max = 22) {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim()
@@ -986,14 +1119,22 @@ function parseGraphPayload(raw, termIndex = null) {
   if (!capped) return null
   const layout = layoutTree(capped.tree, split.floaters)
   if (!layout) return null
-  return { tree: capped.tree, floaters: split.floaters, count: capped.count, levels: layout.levels }
+  const relations = parseRelations(data?.relations, capped.tree, termIndex)
+  return { tree: capped.tree, floaters: split.floaters, count: capped.count, levels: layout.levels, relations }
 }
 
 /** 知识图谱画布：固定层级布局，悬停高亮整条路径，点节点看解释 */
-function KnowledgeGraph({ tree, floaters = [] }) {
+function KnowledgeGraph({ tree, floaters = [], relations = [] }) {
   const layout = useMemo(() => layoutTree(tree), [tree])
   const [hoverId, setHoverId] = useState(null)
   const [selectedId, setSelectedId] = useState(null)
+
+  const liveRelations = useMemo(
+    () => (layout ? relations.filter(rel => layout.byId.has(rel.fromId) && layout.byId.has(rel.toId)) : []),
+    [layout, relations]
+  )
+  // 关系标签落在图右侧，画布要跟着变宽，不然会被裁掉
+  const padRight = useMemo(() => (layout ? relationOverflow(layout, liveRelations) : 0), [layout, liveRelations])
 
   const childrenOf = useMemo(() => {
     const map = new Map()
@@ -1035,15 +1176,19 @@ function KnowledgeGraph({ tree, floaters = [] }) {
 
   if (!layout) return null
   const selected = selectedId ? allById.get(selectedId) : null
+  const canvasWidth = layout.width + padRight
+  const selectedRelations = selected
+    ? liveRelations.filter(rel => rel.fromId === selected.id || rel.toId === selected.id)
+    : []
 
   return (
     <div>
       <div style={{ border: '1px solid #e5e7eb', borderRadius: '10px', backgroundColor: '#fcfdff', overflow: 'auto', maxHeight: '58vh' }}>
         <svg
           data-testid="graph-canvas"
-          viewBox={`0 0 ${layout.width} ${layout.height}`}
+          viewBox={`0 0 ${canvasWidth} ${layout.height}`}
           preserveAspectRatio="xMidYMid meet"
-          style={{ display: 'block', width: '100%', maxWidth: `${layout.width}px`, height: 'auto', maxHeight: '58vh', margin: '0 auto', userSelect: 'none' }}
+          style={{ display: 'block', width: '100%', maxWidth: `${canvasWidth}px`, height: 'auto', maxHeight: '58vh', margin: '0 auto', userSelect: 'none' }}
         >
           {layout.items.map(item => {
             const parent = item.parentId ? layout.byId.get(item.parentId) : null
@@ -1061,6 +1206,38 @@ function KnowledgeGraph({ tree, floaters = [] }) {
                 strokeWidth={onPath ? 2 : 1.5}
                 opacity={active && !onPath ? 0.3 : 1}
               />
+            )
+          })}
+
+          {liveRelations.map((rel, index) => {
+            const from = layout.byId.get(rel.fromId)
+            const to = layout.byId.get(rel.toId)
+            if (!from || !to) return null
+            const geo = relationPath(from, to, index * 18)
+            const dim = selected ? selected.id !== rel.fromId && selected.id !== rel.toId : false
+            return (
+              <g
+                key={rel.id}
+                data-testid="graph-relation"
+                data-from={from.label}
+                data-to={to.label}
+                data-type={rel.type}
+                opacity={dim ? 0.12 : 1}
+              >
+                <title>{`${rel.type}：${from.label} → ${to.label}${rel.note ? `（${rel.note}）` : ''}`}</title>
+                <path
+                  d={geo.d}
+                  fill="none"
+                  stroke={rel.color}
+                  strokeWidth={selected && !dim ? 2 : 1.4}
+                  strokeDasharray="5 4"
+                  opacity="0.85"
+                />
+                <g transform={`translate(${geo.mid.x}, ${geo.mid.y})`}>
+                  <rect x={-17} y={-9} width={34} height={18} rx={9} fill="#ffffff" stroke={rel.color} strokeWidth="1" opacity="0.95" />
+                  <text textAnchor="middle" dominantBaseline="central" fontSize="11" fill={rel.color}>{rel.type}</text>
+                </g>
+              </g>
             )
           })}
 
@@ -1146,11 +1323,28 @@ function KnowledgeGraph({ tree, floaters = [] }) {
               </span>
             </div>
             <div style={{ fontSize: '12px', color: '#4b5563', marginTop: '3px', lineHeight: 1.7 }}>{selected.note || '模型没有给这个名词写解释。'}</div>
+            {selectedRelations.length > 0 && (
+              <div data-testid="graph-relations" style={{ marginTop: 6, display: 'grid', gap: '3px' }}>
+                {selectedRelations.map(rel => {
+                  const outgoing = rel.fromId === selected.id
+                  const other = allById.get(outgoing ? rel.toId : rel.fromId)
+                  return (
+                    <div key={rel.id} data-testid="graph-relation-item" style={{ fontSize: '12px', color: '#4b5563' }}>
+                      <span style={{ color: rel.color, fontWeight: 600 }}>{rel.type}</span>
+                      <span style={{ margin: '0 5px', color: '#94a3b8' }}>{outgoing ? '→' : '←'}</span>
+                      <span style={{ fontWeight: 500 }}>{other?.label || ''}</span>
+                      {rel.note ? <span style={{ color: '#9ca3af' }}>：{rel.note}</span> : null}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
           </div>
         </div>
       ) : (
         <div style={{ marginTop: '8px', fontSize: '11px', color: '#9ca3af' }}>
           悬停节点会高亮它所在的整条层级路径；点节点看解释。
+          {liveRelations.length > 0 && '彩色虚线是额外的概念关系，点节点看关系说明。'}
           {floaters.length > 0 && '虚线框里的词没有归入层级，模型没想好放哪，先让它们飘在外面。'}
         </div>
       )}
@@ -1933,7 +2127,7 @@ function applySavedState(saved) {
     if (terms.length === 0) return
     const termIndex = buildTermIndex(terms)
 
-    setGraph(g => ({ open: true, text: '', loading: true, error: '', tree: null, floaters: [], count: 0, levels: 0, received: 0 }))
+    setGraph(g => ({ open: true, text: '', loading: true, error: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0 }))
 
     const messages = [
       { role: 'system', content: '你是学科知识框架构建器。只输出严格 JSON，不要代码块，不要任何解释文字。' },
@@ -1942,7 +2136,7 @@ function applySavedState(saved) {
         content: `以下是用户在学习过程中随手记下的名词（顺序是学习顺序，不代表学科结构）：${terms.join('、')}。
 
 请把它们重新整理成一份「学科知识框架」，只输出 JSON，格式：
-{"root":{"label":"列表里最概括的名词","note":"一句话说明","children":[{"label":"列表里的名词","note":"一句话说明","children":[{"label":"列表里的名词","note":"一句话说明","children":[]}]}]}}
+{"root":{"label":"列表里最概括的名词","note":"一句话说明","children":[{"label":"列表里的名词","note":"一句话说明","children":[{"label":"列表里的名词","note":"一句话说明","children":[]}]}]},"relations":[{"from":"名词A","to":"名词B","type":"相关","note":"一句话说明"}]}
 
 要求：
 1. 按学科内在的上下位关系分层：领域 → 子领域 → 核心概念 → 具体方法/定理；不要沿用用户的学习顺序，也不要照抄大纲的父子关系；
@@ -1951,7 +2145,9 @@ function applySavedState(saved) {
 4. 同一层内概念的抽象粒度要一致，同级之间不要重叠或包含；
 5. 每个节点（包括根）都写一句不超过 50 字的中文解释；
 6. label 用名词短语，不要写句子；
-7. 想不出内容的分支直接省略，不要输出「新分支」「新节点」「其他」这类占位词；只输出 JSON。`
+7. 想不出内容的分支直接省略，不要输出「新分支」「新节点」「其他」这类占位词；
+8. 再给 3 到 6 条跨分支关系放进 relations：{"from":"名词A","to":"名词B","type":"前置|包含|相关|对比|应用","note":"不超过 30 字的说明"}；from/to 必须原样取自上面的名词列表，同一对节点只写一次，关系要真的成立，不要为了凑数硬编；
+9. 只输出 JSON，不要代码块，不要解释文字。`
       }
     ]
 
@@ -1963,7 +2159,7 @@ function applySavedState(saved) {
       }, llmConfig)
       const parsed = parseGraphPayload(acc, termIndex)
       if (parsed) {
-        setGraph(g => ({ ...g, loading: false, tree: parsed.tree, floaters: parsed.floaters, count: parsed.count, levels: parsed.levels }))
+        setGraph(g => ({ ...g, loading: false, tree: parsed.tree, floaters: parsed.floaters, relations: parsed.relations, count: parsed.count, levels: parsed.levels }))
       } else {
         // 模型没按结构返回：降级成文本，至少别让用户看到一坨 JSON 或空白
         setGraph(g => ({ ...g, loading: false }))
@@ -1975,7 +2171,7 @@ function applySavedState(saved) {
 
   function exportGraphSvg() {
     if (!graph.tree) return
-    const result = buildGraphSvg(graph.tree, graph.floaters)
+    const result = buildGraphSvg(graph.tree, graph.floaters, graph.relations)
     if (!result) return
     const stamp = new Date().toISOString().slice(0, 10)
     const safeTitle = result.title.replace(/[\\/:*?"<>|\n\r]+/g, ' ').trim().slice(0, 40) || '知识图谱'
@@ -2509,7 +2705,7 @@ function applySavedState(saved) {
                 </div>
               )}
               {graph.error && <div style={{ color: '#dc2626', fontSize: '13px' }}>❌ {graph.error}</div>}
-              {graph.tree && <KnowledgeGraph tree={graph.tree} floaters={graph.floaters} />}
+              {graph.tree && <KnowledgeGraph tree={graph.tree} floaters={graph.floaters} relations={graph.relations} />}
               {!graph.loading && !graph.error && !graph.tree && graph.text && (
                 <div>
                   <div data-testid="graph-fallback" style={{ padding: '10px 12px', backgroundColor: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', borderRadius: '8px', fontSize: '12px', marginBottom: '14px', lineHeight: 1.7 }}>

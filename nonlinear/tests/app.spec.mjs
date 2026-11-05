@@ -1494,3 +1494,59 @@ test('导出：把知识图谱下载成 SVG 框架图', { tag: ['@F-42'] }, asyn
   expect(svg).toContain('A &amp; B')
   expect(svg).not.toContain('A & B')
 })
+
+test('知识图谱：跨分支关系画成虚线并在详情里列出', { tag: ['@F-44'] }, async ({ page }) => {
+  // 默认大纲：贝叶斯优化 / 高斯过程 / 代理函数 / 采集函数 / 神经网络基础
+  await seed(page)
+
+  const payload = {
+    root: {
+      label: '贝叶斯优化',
+      note: '全局优化方法。',
+      children: [
+        { label: '高斯过程', note: '代理模型。' },
+        { label: '代理函数', note: '近似目标函数。' },
+        { label: '采集函数', note: '决定下一个采样点。' },
+      ],
+    },
+    relations: [
+      { from: '高斯过程', to: '采集函数', type: '相关', note: '共同决定采样策略。' },
+      { from: '代理函数', to: '采集函数', type: '前置', note: '先有代理函数才能算采集值。' },
+      { from: '贝叶斯优化', to: '机器学习', type: '应用', note: '大纲里没有，丢弃。' },
+      { from: '高斯过程', to: '高斯过程', type: '相关', note: '自环丢弃。' },
+      { from: '采集函数', to: '高斯过程', type: '对比', note: '反向重复，丢弃。' },
+    ],
+  }
+  await mockChat(page, [JSON.stringify(payload)])
+  await page.goto('/')
+
+  await page.getByTestId('generate-graph').click()
+
+  // 只有 2 条合法关系：大纲外、自环、反向重复都被丢掉
+  await expect(page.getByTestId('graph-relation')).toHaveCount(2)
+  await expect(page.locator('[data-testid="graph-relation"][data-type="前置"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="graph-relation"][data-type="相关"]')).toHaveCount(1)
+
+  // 关系线是虚线，和层级实线区分开
+  const relationLines = page.locator('[data-testid="graph-relation"] path')
+  await expect(relationLines).toHaveCount(2)
+  await expect(relationLines.first()).toHaveAttribute('stroke-dasharray', '5 4')
+
+  // 点「采集函数」：详情按方向列出两条关系
+  await page.locator('[data-testid="graph-node"][data-label="采集函数"]').click()
+  await expect(page.getByTestId('graph-relation-item')).toHaveCount(2)
+  await expect(page.getByTestId('graph-detail')).toContainText('前置')
+  await expect(page.getByTestId('graph-detail')).toContainText('代理函数')
+  await expect(page.getByTestId('graph-detail')).toContainText('相关')
+  await expect(page.getByTestId('graph-detail')).toContainText('高斯过程')
+
+  // 导出的 SVG 同样带虚线和类型标签
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('graph-export').click(),
+  ])
+  const svg = fs.readFileSync(await download.path(), 'utf8')
+  expect(svg.match(/class="relation"/g)).toHaveLength(2)
+  expect(svg).toContain('stroke-dasharray="5 4"')
+  expect(svg).toContain('前置')
+})
