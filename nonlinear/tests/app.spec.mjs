@@ -1419,6 +1419,45 @@ test('账号：不同账号的大纲与对话互相隔离', { tag: ['@F-41'] }, 
   await expect(page.getByTestId('msg-user').last()).toContainText('A 的私人笔记')
 })
 
+test('账号：登录弹窗提供忘记密码指引', { tag: ['@F-43'] }, async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await seed(page)
+  await page.goto('/')
+
+  await page.getByTestId('auth-open').click()
+  await expect(page.getByTestId('auth-modal')).toBeVisible()
+  await page.getByTestId('auth-username').fill('zhouyu')
+  await page.getByTestId('auth-forgot').click()
+
+  const panel = page.getByTestId('auth-forgot-panel')
+  await expect(panel).toBeVisible()
+  await expect(panel).toContainText('没有邮箱或短信验证码')
+  await expect(panel).toContainText('网页端没有任何重置接口')
+  // 命令里的用户名跟着输入框走，方便直接粘到服务器终端
+  await expect(page.getByTestId('auth-forgot-command')).toContainText('npm run reset-password -- zhouyu')
+  await expect(panel).toContainText('docker compose exec nonlinear node scripts/reset-password.mjs zhouyu')
+
+  await page.getByTestId('auth-forgot-copy').click()
+  await expect(page.getByTestId('auth-forgot-copy')).toHaveText('已复制')
+  const copied = await page.evaluate(() => navigator.clipboard.readText())
+  expect(copied).toBe('cd nonlinear && npm run reset-password -- zhouyu')
+
+  // 返回表单；注册模式不该出现这个入口
+  await page.getByTestId('auth-forgot-back').click()
+  await expect(page.getByTestId('auth-submit')).toBeVisible()
+  await page.getByTestId('auth-switch').click()
+  await expect(page.getByTestId('auth-forgot')).toHaveCount(0)
+})
+
+test('账号：网页端没有密码重置接口', { tag: ['@F-43'] }, async ({ request }) => {
+  // 没有邮箱/短信验证，网页端一旦提供重置接口，知道用户名就能接管账号。
+  // 这里把「没有这个接口」本身钉成断言，防止以后有人顺手加一个。
+  for (const path of ['/api/auth/reset', '/api/auth/password', '/api/auth/forgot']) {
+    const res = await request.post(path, { data: { username: 'someone', password: 'password123' } })
+    expect(res.status(), path).toBe(404)
+  }
+})
+
 test('导出：把知识图谱下载成 SVG 框架图', { tag: ['@F-42'] }, async ({ page }) => {
   await seed(page, {
     state: {

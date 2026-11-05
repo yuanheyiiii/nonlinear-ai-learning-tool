@@ -61,7 +61,7 @@ DATABASE_PATH=./data/app.db PORT=3000 npx next start
 - 密码只存 scrypt 哈希，会话用 HttpOnly Cookie（30 天），HTTPS 下自动带 `Secure`，直接 http 访问也能登录；完整的威胁模型、已知限制和部署检查清单见 [docs/密码与账号安全.md](docs/密码与账号安全.md)；
 - **模型 Key 仍由每个人在自己浏览器里填**，服务端只在转发时用它，不落库、不下发别人的 Key；
 - SQLite 需要可写磁盘，所以**不能直接部署到 Vercel** 这类无状态函数平台；要上 Vercel 得把 `lib/db.js` 换成 Postgres。
-- **忘记密码**：没有邮箱找回，只能在服务器上手动重置（密码从终端读，不回显、不进 shell history）：
+- **忘记密码**：登录弹窗里有「忘记密码？」入口，点开给出下面这条命令；网页端不提供自助重置（没有邮箱/短信验证，放开接口等于谁蒙到用户名谁能改密码）。密码只能在服务器上手动重置（从终端读，不回显、不进 shell history）：
   ```bash
   cd nonlinear
   npm run reset-password -- --list      # 先看有哪些账号
@@ -94,7 +94,7 @@ npm run dev -- -p 3001
 
 ```bash
 cd nonlinear
-npm test               # 功能清单校验 + 47 条端到端测试（约 60 秒）
+npm test               # 功能清单校验 + 49 条端到端测试（约 60 秒）
 npm run test:features  # 只校验「功能清单 ↔ 测试标签」是否一一对应
 npm run test:only      # 只跑测试
 npm run test:headed    # 带界面，能看见每一步操作
@@ -103,7 +103,7 @@ npm run test:ui        # Playwright 交互式调试面板
 
 ### 功能有编号，测试必须绑上
 
-[docs/功能规格.md](docs/功能规格.md) 是功能的**单一事实来源**，当前登记 42 项功能，每项有唯一编号 `F-xx`。
+[docs/功能规格.md](docs/功能规格.md) 是功能的**单一事实来源**，当前登记 43 项功能，每项有唯一编号 `F-xx`。
 
 测试用标签绑定功能：
 

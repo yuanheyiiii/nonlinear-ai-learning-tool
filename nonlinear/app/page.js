@@ -1238,6 +1238,8 @@ export default function Home() {
   const [authPassword, setAuthPassword] = useState('')
   const [authError, setAuthError] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
+  const [authPanel, setAuthPanel] = useState('form') // form / forgot
+  const [authCopyMsg, setAuthCopyMsg] = useState('')
   const [syncStatus, setSyncStatus] = useState('local') // local / syncing / synced / error
   const userRef = useRef(null)
   const revRef = useRef(0)
@@ -1444,6 +1446,29 @@ function applySavedState(saved) {
     // 清掉本机缓存，避免下一个人在这台机器上看到上一个账号的内容
     try { localStorage.removeItem(STORAGE_KEY) } catch {}
     window.location.reload()
+  }
+
+  // 网页端不提供「输入用户名就重置密码」的接口：没有邮箱/短信验证码，
+  // 那样的接口等于谁蒙到用户名谁就能接管账号。这里只给出服务器端命令。
+  const resetTarget = (authName || '').trim() || '<用户名>'
+  const resetCommand = `cd nonlinear && npm run reset-password -- ${resetTarget}`
+  const resetDockerCommand = `docker compose exec nonlinear node scripts/reset-password.mjs ${resetTarget}`
+
+  async function copyResetCommand() {
+    try {
+      await navigator.clipboard.writeText(resetCommand)
+      setAuthCopyMsg('已复制')
+    } catch {
+      setAuthCopyMsg('复制失败，请手动选中命令')
+    }
+  }
+
+  function openAuth() {
+    setAuthMode('login')
+    setAuthPanel('form')
+    setAuthError('')
+    setAuthCopyMsg('')
+    setAuthOpen(true)
   }
 
   const menuRef = useRef(null)
@@ -2297,7 +2322,7 @@ function applySavedState(saved) {
             ) : (
               <>
                 <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#9ca3af' }}>本地模式</span>
-                <button data-testid="auth-open" onClick={() => { setAuthMode('login'); setAuthError(''); setAuthOpen(true) }} style={{ border: 'none', background: 'none', color: '#2563eb', fontSize: '12px', fontWeight: 500, cursor: 'pointer', padding: '2px 4px', flexShrink: 0 }}>登录 / 注册</button>
+                <button data-testid="auth-open" onClick={openAuth} style={{ border: 'none', background: 'none', color: '#2563eb', fontSize: '12px', fontWeight: 500, cursor: 'pointer', padding: '2px 4px', flexShrink: 0 }}>登录 / 注册</button>
               </>
             )}
           </div>
@@ -2463,48 +2488,81 @@ function applySavedState(saved) {
       {/* 登录 / 注册弹窗 */}
       {authOpen && (
         <div data-testid="auth-modal" onClick={() => !authBusy && setAuthOpen(false)} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 5200 }}>
-          <form onSubmit={submitAuth} onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', borderRadius: '14px', padding: '26px', width: '380px', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
-            <h3 style={{ fontSize: '18px', fontWeight: 'bold', color: '#1f2937', marginBottom: '6px' }}>
-              {authMode === 'login' ? '登录' : '创建账号'}
-            </h3>
-            <p style={{ fontSize: '12px', color: '#6b7280', marginBottom: '16px', lineHeight: '1.7' }}>
-              账号只用来隔离各自的大纲和对话。模型 Key 仍然只存在<b>你自己的浏览器</b>里，不会上传。
-            </p>
+          <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', borderRadius: '14px', padding: '26px', width: '400px', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
+            {authPanel === 'forgot' ? (
+              <div data-testid="auth-forgot-panel">
+                <h3 style={{ fontSize: '18px', fontWeight: 'bold', color: '#1f2937', marginBottom: '6px' }}>忘记密码</h3>
+                <p style={{ fontSize: '12px', color: '#6b7280', marginBottom: '14px', lineHeight: '1.8' }}>
+                  这个工具没有邮箱或短信验证码，所以网页上不提供「输入用户名就能重置」的按钮——那等于谁蒙到用户名谁就能接管账号。密码只能由部署者在那台机器上重置：
+                </p>
+                <div data-testid="auth-forgot-command" style={{ backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '10px 12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '12px', color: '#0f172a', lineHeight: 1.8, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'normal', userSelect: 'all' }}>{resetCommand}</div>
+                <div style={{ fontSize: '11.5px', color: '#6b7280', marginTop: '8px', lineHeight: 1.8 }}>
+                  Docker 部署改用：<code style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '11px', backgroundColor: '#f1f5f9', border: '1px solid #e2e8f0', borderRadius: '4px', padding: '1px 5px', color: '#334155' }}>{resetDockerCommand}</code>
+                </div>
+                <div style={{ display: 'flex', gap: '8px', marginTop: '14px' }}>
+                  <button data-testid="auth-forgot-copy" type="button" onClick={copyResetCommand}
+                    style={{ padding: '7px 12px', backgroundColor: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', borderRadius: '7px', fontSize: '12px', fontWeight: 500, cursor: 'pointer' }}>
+                    {authCopyMsg || '复制命令'}
+                  </button>
+                  <button data-testid="auth-forgot-back" type="button" onClick={() => { setAuthPanel('form'); setAuthCopyMsg('') }}
+                    style={{ padding: '7px 12px', backgroundColor: 'white', color: '#374151', border: '1px solid #d1d5db', borderRadius: '7px', fontSize: '12px', cursor: 'pointer' }}>返回登录</button>
+                </div>
+                <div style={{ borderTop: '1px solid #f1f5f9', marginTop: '16px', paddingTop: '12px', fontSize: '11.5px', color: '#6b7280', lineHeight: 1.9 }}>
+                  网页端没有任何重置接口，这条命令只能在服务器终端执行，所以别人光知道你的用户名是改不了密码的。重置会清掉这个账号的全部登录会话，其它账号不受影响。想先确认账号是否存在，可以在服务器上跑 <code style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '11px', backgroundColor: '#f1f5f9', border: '1px solid #e2e8f0', borderRadius: '4px', padding: '1px 5px', color: '#334155' }}>npm run reset-password -- --list</code>。
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={submitAuth}>
 
-            <div style={{ marginBottom: '10px' }}>
-              <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>用户名</div>
-              <input data-testid="auth-username" value={authName} autoFocus autoComplete="username"
-                onChange={e => { setAuthName(e.target.value); setAuthError('') }}
-                placeholder="3–24 位字母、数字、下划线"
-                style={{ width: '100%', padding: '9px 11px', border: '1px solid #d1d5db', borderRadius: '8px', fontSize: '13px', outline: 'none' }} />
-            </div>
+              <h3 style={{ fontSize: '18px', fontWeight: 'bold', color: '#1f2937', marginBottom: '6px' }}>
+                {authMode === 'login' ? '登录' : '创建账号'}
+              </h3>
+              <p style={{ fontSize: '12px', color: '#6b7280', marginBottom: '16px', lineHeight: '1.7' }}>
+                账号只用来隔离各自的大纲和对话。模型 Key 仍然只存在<b>你自己的浏览器</b>里，不会上传。
+              </p>
 
-            <div style={{ marginBottom: '12px' }}>
-              <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>密码</div>
-              <input data-testid="auth-password" type="password" value={authPassword} autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
-                onChange={e => { setAuthPassword(e.target.value); setAuthError('') }}
-                placeholder={authMode === 'register' ? '至少 8 位' : '你的密码'}
-                style={{ width: '100%', padding: '9px 11px', border: '1px solid #d1d5db', borderRadius: '8px', fontSize: '13px', outline: 'none' }} />
-            </div>
+              <div style={{ marginBottom: '10px' }}>
+                <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>用户名</div>
+                <input data-testid="auth-username" value={authName} autoFocus autoComplete="username"
+                  onChange={e => { setAuthName(e.target.value); setAuthError('') }}
+                  placeholder="3–24 位字母、数字、下划线"
+                  style={{ width: '100%', padding: '9px 11px', border: '1px solid #d1d5db', borderRadius: '8px', fontSize: '13px', outline: 'none' }} />
+              </div>
 
-            {authError && (
-              <div data-testid="auth-error" style={{ color: '#dc2626', fontSize: '12px', marginBottom: '12px', lineHeight: 1.6 }}>{authError}</div>
-            )}
+              <div style={{ marginBottom: '12px' }}>
+                <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>密码</div>
+                <input data-testid="auth-password" type="password" value={authPassword} autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+                  onChange={e => { setAuthPassword(e.target.value); setAuthError('') }}
+                  placeholder={authMode === 'register' ? '至少 8 位' : '你的密码'}
+                  style={{ width: '100%', padding: '9px 11px', border: '1px solid #d1d5db', borderRadius: '8px', fontSize: '13px', outline: 'none' }} />
+              </div>
 
-            <button data-testid="auth-submit" type="submit" disabled={authBusy}
-              style={{ width: '100%', padding: '10px', backgroundColor: authBusy ? '#93c5fd' : '#2563eb', color: 'white', border: 'none', borderRadius: '8px', fontSize: '14px', fontWeight: 500, cursor: authBusy ? 'default' : 'pointer' }}>
-              {authBusy ? '请稍候…' : authMode === 'login' ? '登录' : '注册并登录'}
-            </button>
+              {authError && (
+                <div data-testid="auth-error" style={{ color: '#dc2626', fontSize: '12px', marginBottom: '12px', lineHeight: 1.6 }}>{authError}</div>
+              )}
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '14px' }}>
-              <button data-testid="auth-switch" type="button" onClick={() => { setAuthMode(m => (m === 'login' ? 'register' : 'login')); setAuthError('') }}
-                style={{ border: 'none', background: 'none', color: '#2563eb', fontSize: '12px', cursor: 'pointer', padding: 0 }}>
-                {authMode === 'login' ? '没有账号？创建账号' : '已有账号？去登录'}
+              <button data-testid="auth-submit" type="submit" disabled={authBusy}
+                style={{ width: '100%', padding: '10px', backgroundColor: authBusy ? '#93c5fd' : '#2563eb', color: 'white', border: 'none', borderRadius: '8px', fontSize: '14px', fontWeight: 500, cursor: authBusy ? 'default' : 'pointer' }}>
+                {authBusy ? '请稍候…' : authMode === 'login' ? '登录' : '注册并登录'}
               </button>
-              <button data-testid="auth-close" type="button" onClick={() => setAuthOpen(false)}
-                style={{ border: 'none', background: 'none', color: '#9ca3af', fontSize: '12px', cursor: 'pointer', padding: 0 }}>取消</button>
-            </div>
-          </form>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '14px', gap: '10px' }}>
+                <button data-testid="auth-switch" type="button" onClick={() => { setAuthMode(m => (m === 'login' ? 'register' : 'login')); setAuthPanel('form'); setAuthError(''); setAuthCopyMsg('') }}
+                  style={{ border: 'none', background: 'none', color: '#2563eb', fontSize: '12px', cursor: 'pointer', padding: 0 }}>
+                  {authMode === 'login' ? '没有账号？创建账号' : '已有账号？去登录'}
+                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                  {authMode === 'login' && (
+                    <button data-testid="auth-forgot" type="button" onClick={() => { setAuthPanel('forgot'); setAuthCopyMsg('') }}
+                      style={{ border: 'none', background: 'none', color: '#2563eb', fontSize: '12px', cursor: 'pointer', padding: 0 }}>忘记密码？</button>
+                  )}
+                  <button data-testid="auth-close" type="button" onClick={() => setAuthOpen(false)}
+                    style={{ border: 'none', background: 'none', color: '#9ca3af', fontSize: '12px', cursor: 'pointer', padding: 0 }}>取消</button>
+                </div>
+              </div>
+              </form>
+            )}
+          </div>
         </div>
       )}
 
