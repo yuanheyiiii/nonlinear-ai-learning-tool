@@ -67,6 +67,18 @@ function dupState() {
   }
 }
 
+/** 知识图谱用例的存档：图谱里出现的名词必须真的在大纲里 */
+function graphState(outline, tabId = outline[0]?.id) {
+  return {
+    version: 1,
+    outline,
+    openTabs: [tabId],
+    panes: [{ id: 'pane-1', tabId }],
+    activePaneId: 'pane-1',
+    splitRatio: 50,
+  }
+}
+
 /** 没有重名冲突的存档：高亮词在大纲里不存在 */
 function freshTermState() {
   return {
@@ -859,7 +871,22 @@ test('划词：同一个词重复标记只保留一次', { tag: ['@F-28'] }, asy
 // ---------------------------------------------------------------- 知识图谱
 
 test('知识图谱：按学科层级排成框架图', { tag: ['@F-29'] }, async ({ page }) => {
-  await seed(page)
+  // 图谱只认大纲里的名词，所以先让这几个概念真的出现在大纲里
+  await seed(page, {
+    state: graphState([
+      {
+        id: '1', name: '机器学习', messages: [], children: [
+          {
+            id: '2', name: '监督学习', messages: [], children: [
+              { id: '3', name: '贝叶斯优化', messages: [], children: [] },
+              { id: '4', name: '高斯过程', messages: [], children: [] },
+              { id: '5', name: '采集函数', messages: [], children: [] },
+            ],
+          },
+        ],
+      },
+    ]),
+  })
 
   const payload = {
     root: {
@@ -937,7 +964,20 @@ test('知识图谱：模型返回自由连边时也能补成单根树', { tag: [
 })
 
 test('知识图谱：无意义的占位节点飘在框架外', { tag: ['@F-29'] }, async ({ page }) => {
-  await seed(page)
+  await seed(page, {
+    state: graphState([
+      {
+        id: '1', name: '机器学习', messages: [], children: [
+          {
+            id: '2', name: '监督学习', messages: [], children: [
+              { id: '3', name: '线性回归', messages: [], children: [] },
+              { id: '4', name: '聚类', messages: [], children: [] },
+            ],
+          },
+        ],
+      },
+    ]),
+  })
 
   // 模型想不出内容时会吐「新分支」「未分类」，不该把它们当成层级节点
   const payload = {
@@ -978,6 +1018,85 @@ test('知识图谱：无意义的占位节点飘在框架外', { tag: ['@F-29'] 
 
   await expect(page.getByTestId('graph-modal')).toContainText('4 个节点 · 3 层')
   await expect(page.getByTestId('graph-modal')).toContainText('1 个未归类')
+})
+
+test('知识图谱：不展示大纲里没有的名词', { tag: ['@F-29'] }, async ({ page }) => {
+  // 默认大纲：贝叶斯优化 / 高斯过程 / 代理函数 / 采集函数 / 神经网络基础
+  await seed(page)
+
+  // 模型自作主张补了「机器学习 → 神经网络 → 反向传播」这串大纲里没有的上位概念
+  const payload = {
+    root: {
+      label: '机器学习',
+      note: '模型补的上位概念。',
+      children: [
+        { label: '贝叶斯优化', note: '大纲里的名词。' },
+        {
+          label: '神经网络',
+          note: '模型补的上位概念。',
+          children: [
+            {
+              label: '反向传播',
+              note: '模型补的上位概念。',
+              children: [{ label: '高斯过程', note: '大纲里的名词。' }],
+            },
+          ],
+        },
+      ],
+    },
+  }
+  await mockChat(page, [JSON.stringify(payload)])
+  await page.goto('/')
+
+  await page.getByTestId('generate-graph').click()
+
+  // 编出来的名次一个都不画，哪怕它有真实的子节点
+  for (const name of ['机器学习', '神经网络', '反向传播']) {
+    await expect(page.locator(`[data-testid="graph-node"][data-label="${name}"]`)).toHaveCount(0)
+  }
+  await expect(page.getByTestId('graph-modal')).not.toContainText('机器学习')
+  await expect(page.getByTestId('graph-modal')).not.toContainText('神经网络')
+
+  // 大纲里的名词保留：父链被删掉后自己上提成顶层
+  await expect(page.locator('[data-testid="graph-node"][data-label="贝叶斯优化"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="graph-node"][data-label="高斯过程"]')).toHaveCount(1)
+
+  // 两个顶层由一个程序生成的结构标题收拢，它不是模型编的名词
+  await expect(page.getByTestId('graph-node')).toHaveCount(3)
+  await expect(page.getByTestId('graph-edge')).toHaveCount(2)
+  await expect(page.locator('[data-testid="graph-node"][data-depth="0"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="graph-node"][data-depth="0"]')).toContainText('知识框架')
+})
+
+test('知识图谱：模型只改写括号注释时仍认得出大纲名词', { tag: ['@F-29'] }, async ({ page }) => {
+  await seed(page, {
+    state: graphState([
+      { id: '1', name: '贝叶斯优化', messages: [], children: [
+        { id: '2', name: '高斯过程（GP）', messages: [], children: [] },
+        { id: '3', name: '采集函数', messages: [], children: [] },
+      ] },
+    ]),
+  })
+
+  const payload = {
+    root: {
+      label: '贝叶斯优化',
+      note: '大纲里的名词。',
+      children: [
+        { label: '高斯过程', note: '去掉了括号注释。' },
+        { label: '采集函数', note: '原样返回。' },
+      ],
+    },
+  }
+  await mockChat(page, [JSON.stringify(payload)])
+  await page.goto('/')
+
+  await page.getByTestId('generate-graph').click()
+
+  // 图上显示大纲里的原始写法，而不是模型改写后的
+  await expect(page.locator('[data-testid="graph-node"][data-label="高斯过程（GP）"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="graph-node"][data-label="高斯过程"]')).toHaveCount(0)
+  await expect(page.getByTestId('graph-node')).toHaveCount(3)
 })
 
 test('知识图谱：模型返回非结构化内容时降级为文本', { tag: ['@F-29'] }, async ({ page }) => {
@@ -1299,10 +1418,16 @@ test('导出：把知识图谱下载成 SVG 框架图', { tag: ['@F-42'] }, asyn
       outline: [
         {
           id: 'r1',
-          name: '贝叶斯优化',
+          name: '机器学习',
           children: [
-            { id: 'c1', name: '高斯过程', children: [] },
-            { id: 'c2', name: '采集函数', children: [] },
+            {
+              id: 'c1',
+              name: '监督学习',
+              children: [
+                { id: 'c2', name: '贝叶斯优化', children: [] },
+                { id: 'c3', name: 'A & B', children: [] },
+              ],
+            },
           ],
         },
       ],

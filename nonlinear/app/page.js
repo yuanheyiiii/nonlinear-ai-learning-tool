@@ -613,6 +613,67 @@ function splitPlaceholders(root) {
 }
 
 /**
+ * 名词归一：全角转半角、去掉所有空白与引号、忽略大小写，尾部括号注释可选剥离。
+ * 模型常把「高斯过程」写成「高斯过程（GP）」，归一后才能认出是同一个词。
+ */
+function normalizeTerm(label, stripParen = false) {
+  let text = String(label ?? '')
+    .replace(/[\uFF01-\uFF5E]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .replace(/\s+/g, '')
+    .replace(/[「」『』“”"'《》]/g, '')
+    .toLowerCase()
+  if (stripParen) text = text.replace(/[（(][^）)]{0,16}[）)]$/, '')
+  return text
+}
+
+/** 大纲名词索引：先按完整名称精确匹配，匹配不到再忽略尾部括号注释 */
+function buildTermIndex(terms) {
+  const exact = new Map()
+  const loose = new Map()
+  for (const term of terms) {
+    const name = String(term ?? '').trim()
+    if (!name) continue
+    const key = normalizeTerm(name)
+    if (!exact.has(key)) exact.set(key, name)
+    const looseKey = normalizeTerm(name, true)
+    if (!loose.has(looseKey)) loose.set(looseKey, name)
+  }
+  return { exact, loose }
+}
+
+function matchOutlineTerm(index, label) {
+  if (!index) return null
+  return index.exact.get(normalizeTerm(label))
+    ?? index.loose.get(normalizeTerm(label, true))
+    ?? null
+}
+
+/**
+ * 只保留大纲里真实出现过的名词：模型自己补的「上位概念」直接删掉，
+ * 它的子节点上提到祖父，结构不断裂。删完有多棵顶层时用一个程序生成的
+ * 「知识框架」收拢——这个标题是结构名，不算模型编造的名词。
+ */
+function keepOutlineTerms(root, index) {
+  if (!index || !index.exact.size) return root
+
+  function reduce(node) {
+    const kept = []
+    for (const child of node.children || []) kept.push(...reduce(child))
+    const hit = matchOutlineTerm(index, node.label)
+    if (!hit) return kept
+    // 用大纲里的原始写法覆盖，避免模型改写后图上的字和左侧对不上
+    node.label = hit
+    node.children = kept
+    return [node]
+  }
+
+  const top = reduce(root)
+  if (!top.length) return null
+  if (top.length === 1) return top[0]
+  return { id: 'root', label: '知识框架', note: '', children: top }
+}
+
+/**
  * 横向层级布局：根在左，逐层向右。
  * 先按层量出最大宽度对齐列，再自底向上算每棵子树的高度，父节点垂直居中于子树。
  * 返回绝对坐标，屏幕渲染和导出 SVG 共用同一份几何，保证所见即所得。
@@ -888,7 +949,7 @@ function capTree(root) {
  * 只接受「单根树」：嵌套 children，或 nodes + parent/edges。
  * 结构不对就返回 null，由调用方降级成文本。
  */
-function parseGraphPayload(raw) {
+function parseGraphPayload(raw, termIndex = null) {
   if (!raw) return null
   let text = String(raw).trim()
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i)
@@ -918,7 +979,10 @@ function parseGraphPayload(raw) {
   // 先把「新分支」这类占位节点摘出去，别让它们占层级预算
   const split = splitPlaceholders(tree)
   if (!split) return null
-  const capped = capTree(split.tree)
+  // 再按大纲名词白名单过一遍：模型补的上位概念直接删，子节点上提
+  const kept = keepOutlineTerms(split.tree, termIndex)
+  if (!kept) return null
+  const capped = capTree(kept)
   if (!capped) return null
   const layout = layoutTree(capped.tree, split.floaters)
   if (!layout) return null
@@ -1085,7 +1149,10 @@ function KnowledgeGraph({ tree, floaters = [] }) {
           </div>
         </div>
       ) : (
-        <div style={{ marginTop: '8px', fontSize: '11px', color: '#9ca3af' }}>悬停节点会高亮它所在的整条层级路径；点节点看解释。虚线框里的词没有归入层级，模型没想好放哪，先让它们飘在外面。</div>
+        <div style={{ marginTop: '8px', fontSize: '11px', color: '#9ca3af' }}>
+          悬停节点会高亮它所在的整条层级路径；点节点看解释。
+          {floaters.length > 0 && '虚线框里的词没有归入层级，模型没想好放哪，先让它们飘在外面。'}
+        </div>
       )}
     </div>
   )
@@ -1864,6 +1931,7 @@ function applySavedState(saved) {
     if (!apiKey) { setShowSettings(true); return }
     const terms = Array.from(collectAllNames(outline)).filter(Boolean)
     if (terms.length === 0) return
+    const termIndex = buildTermIndex(terms)
 
     setGraph(g => ({ open: true, text: '', loading: true, error: '', tree: null, floaters: [], count: 0, levels: 0, received: 0 }))
 
@@ -1874,12 +1942,12 @@ function applySavedState(saved) {
         content: `以下是用户在学习过程中随手记下的名词（顺序是学习顺序，不代表学科结构）：${terms.join('、')}。
 
 请把它们重新整理成一份「学科知识框架」，只输出 JSON，格式：
-{"root":{"label":"学科或领域名","note":"一句话说明","children":[{"label":"子领域","note":"一句话说明","children":[{"label":"核心概念","note":"一句话说明","children":[]}]}]}}
+{"root":{"label":"列表里最概括的名词","note":"一句话说明","children":[{"label":"列表里的名词","note":"一句话说明","children":[{"label":"列表里的名词","note":"一句话说明","children":[]}]}]}}
 
 要求：
 1. 按学科内在的上下位关系分层：领域 → 子领域 → 核心概念 → 具体方法/定理；不要沿用用户的学习顺序，也不要照抄大纲的父子关系；
 2. 只有一个根节点；3 到 4 层为宜，最多 5 层；
-3. 覆盖上面列出的全部名词，可以补充必要的上位概念，但总节点不超过 28 个；
+3. 尽量覆盖上面列出的全部名词，但节点名称必须原样取自该列表，一个字都不要改：禁止新增、翻译、缩写或补充任何未列出的概念；需要上位层级时，从列表里挑一个最能概括的当根；总节点不超过 28 个；
 4. 同一层内概念的抽象粒度要一致，同级之间不要重叠或包含；
 5. 每个节点（包括根）都写一句不超过 50 字的中文解释；
 6. label 用名词短语，不要写句子；
@@ -1893,7 +1961,7 @@ function applySavedState(saved) {
         acc += delta
         setGraph(g => ({ ...g, text: acc, received: acc.length }))
       }, llmConfig)
-      const parsed = parseGraphPayload(acc)
+      const parsed = parseGraphPayload(acc, termIndex)
       if (parsed) {
         setGraph(g => ({ ...g, loading: false, tree: parsed.tree, floaters: parsed.floaters, count: parsed.count, levels: parsed.levels }))
       } else {
