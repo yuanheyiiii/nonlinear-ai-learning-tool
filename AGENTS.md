@@ -49,6 +49,7 @@ npm run test:headed    # 带浏览器界面
 npm run test:ui        # Playwright 调试面板
 npm run build          # 生产构建
 npm run lint           # ESLint
+npm run reset-password -- <用户名>  # 本地重置密码（服务器上手动跑）
 ```
 
 ## 测试写法约定

@@ -14,7 +14,8 @@
     "test:headed": "playwright test --headed",
     "test:ui": "playwright test --ui",
     "test:only": "playwright test",
-    "test:features": "node scripts/check-features.mjs"
+    "test:features": "node scripts/check-features.mjs",
+    "reset-password": "node scripts/reset-password.mjs"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.3",

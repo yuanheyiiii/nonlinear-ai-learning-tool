@@ -61,6 +61,13 @@ DATABASE_PATH=./data/app.db PORT=3000 npx next start
 - 密码只存 scrypt 哈希，会话用 HttpOnly Cookie（30 天），HTTPS 下自动带 `Secure`，直接 http 访问也能登录；
 - **模型 Key 仍由每个人在自己浏览器里填**，服务端只在转发时用它，不落库、不下发别人的 Key；
 - SQLite 需要可写磁盘，所以**不能直接部署到 Vercel** 这类无状态函数平台；要上 Vercel 得把 `lib/db.js` 换成 Postgres。
+- **忘记密码**：没有邮箱找回，只能在服务器上手动重置（密码从终端读，不回显、不进 shell history）：
+  ```bash
+  cd nonlinear
+  npm run reset-password -- --list      # 先看有哪些账号
+  npm run reset-password -- <用户名>     # 输两次新密码
+  ```
+  重置会清掉该账号的所有登录会话，已登录的设备需要重新登录。部署在别处时用 `DATABASE_PATH=/data/app.db npm run reset-password -- <用户名>` 指向真实的库。
 
 ### 参考：Threadscape-share
 

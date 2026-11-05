@@ -1,6 +1,6 @@
 import crypto from 'node:crypto'
 import { promisify } from 'node:util'
-import { getDb } from './db'
+import { getDb } from './db.js'
 
 const scrypt = promisify(crypto.scrypt)
 
