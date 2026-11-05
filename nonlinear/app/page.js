@@ -560,124 +560,333 @@ function textWidth(text, fontSize) {
   return width
 }
 
-/**
- * 横向树布局：根在左，子树向右展开。
- * 每个节点先算出子树所需高度，再自上而下依次压实，父节点垂直居中于子树。
- */
-function buildMindMapSvg(outline) {
-  const PAD = 44
-  const GAP_X = 58
-  const GAP_Y = 18
-  const items = []
-  const roots = []
+/* ============================================================
+   知识图谱：把模型返回的名词按学科层级排成框架图
+   ============================================================ */
 
-  function collect(list, depth, parent) {
-    for (const node of list || []) {
-      const name = String(node?.name || '未命名')
-      const fontSize = depth === 0 ? 16 : 14
-      const item = {
-        id: node?.id,
-        name,
-        depth,
-        parent,
-        fontSize,
-        w: Math.max(64, Math.round(textWidth(name, fontSize)) + 30),
-        h: depth === 0 ? 42 : 36,
-        children: [],
-      }
-      items.push(item)
-      if (parent) parent.children.push(item)
-      else roots.push(item)
-      collect(node?.children, depth + 1, item)
-    }
+const TREE_MAX_NODES = 34
+const TREE_MAX_DEPTH = 5
+const TREE_PAD = 40
+const TREE_GAP_X = 62
+const TREE_GAP_Y = 12
+// 漂浮区：模型想不出内容时会吐「新分支」这类占位词，把它们挪出框架，飘在图的空白处
+const FLOAT_LIMIT = 8
+const FLOAT_H = 30
+const FLOAT_GAP_X = 12
+const FLOAT_ROW_GAP = 12
+const FLOAT_BAND_GAP = 22
+
+const PLACEHOLDER_LABEL = /^(?:新分支|新节点|新概念|新主题|新词条|新名词|未命名|未分类|未归类|其他|其它|待定|待补充|补充|暂无|无|none|n\/a|na|[-—–…]+)(?:\s*\d{1,2})?(?:\s*[（(][^）)]{0,12}[）)])?$/i
+
+function isPlaceholderLabel(label) {
+  return PLACEHOLDER_LABEL.test(String(label ?? '').trim())
+}
+
+/** 把占位节点从树里摘掉：有真子节点的上提，没子节点的收进漂浮区 */
+function splitPlaceholders(root) {
+  const floaters = []
+  const seen = new Set()
+
+  function noteFloater(node) {
+    if (seen.has(node.label) || floaters.length >= FLOAT_LIMIT) return
+    seen.add(node.label)
+    floaters.push({ id: `f${node.id}`, label: node.label, note: node.note || '' })
   }
-  collect(outline, 0, null)
-  if (items.length === 0) return null
 
-  const maxDepth = items.reduce((m, item) => Math.max(m, item.depth), 0)
+  function reduce(node) {
+    if (isPlaceholderLabel(node.label)) {
+      const promoted = []
+      for (const child of node.children || []) promoted.push(...reduce(child))
+      if (!promoted.length) noteFloater(node)
+      return promoted
+    }
+    const children = []
+    for (const child of node.children || []) children.push(...reduce(child))
+    node.children = children
+    return [node]
+  }
+
+  const top = reduce(root)
+  if (!top.length) return null
+  const tree = top.length === 1 ? top[0] : { id: 'root', label: '知识框架', note: '', children: top }
+  return { tree, floaters }
+}
+
+/**
+ * 横向层级布局：根在左，逐层向右。
+ * 先按层量出最大宽度对齐列，再自底向上算每棵子树的高度，父节点垂直居中于子树。
+ * 返回绝对坐标，屏幕渲染和导出 SVG 共用同一份几何，保证所见即所得。
+ */
+function layoutTree(root, floaters = []) {
+  const items = []
+  let maxDepth = 0
+
+  function walk(node, depth, parent) {
+    if (!node || items.length >= TREE_MAX_NODES || depth > TREE_MAX_DEPTH) return
+    const fontSize = depth === 0 ? 16 : 14
+    const item = {
+      id: node.id,
+      label: node.label,
+      note: node.note || '',
+      depth,
+      parentId: parent ? parent.id : null,
+      fontSize,
+      w: Math.min(232, Math.max(72, Math.round(textWidth(node.label, fontSize)) + 32)),
+      h: depth === 0 ? 44 : 34,
+      children: [],
+    }
+    items.push(item)
+    if (parent) parent.children.push(item)
+    for (const child of node.children || []) walk(child, depth + 1, item)
+    maxDepth = Math.max(maxDepth, depth)
+  }
+  walk(root, 0, null)
+  if (!items.length) return null
+
   const colWidth = new Array(maxDepth + 1).fill(0)
   for (const item of items) colWidth[item.depth] = Math.max(colWidth[item.depth], item.w)
-
   const colX = new Array(maxDepth + 1).fill(0)
-  for (let d = 1; d <= maxDepth; d++) colX[d] = colX[d - 1] + colWidth[d - 1] + GAP_X
+  for (let d = 1; d <= maxDepth; d++) colX[d] = colX[d - 1] + colWidth[d - 1] + TREE_GAP_X
 
   function measure(item) {
-    if (item.children.length === 0) {
+    if (!item.children.length) {
       item.subH = item.h
       return item.subH
     }
-    const kids = item.children.reduce((sum, child) => sum + measure(child), 0) + GAP_Y * (item.children.length - 1)
+    const kids = item.children.reduce((sum, child) => sum + measure(child), 0) + TREE_GAP_Y * (item.children.length - 1)
     item.subH = Math.max(item.h, kids)
     return item.subH
   }
 
   function place(item, top) {
-    item.x = PAD + colX[item.depth]
+    item.x = TREE_PAD + colX[item.depth]
     item.cy = top + item.subH / 2
-    if (item.children.length === 0) return
-    const kidsH = item.children.reduce((sum, child) => sum + child.subH, 0) + GAP_Y * (item.children.length - 1)
+    if (!item.children.length) return
+    const kidsH = item.children.reduce((sum, child) => sum + child.subH, 0) + TREE_GAP_Y * (item.children.length - 1)
     let cursor = item.cy - kidsH / 2
     for (const child of item.children) {
       place(child, cursor)
-      cursor += child.subH + GAP_Y
+      cursor += child.subH + TREE_GAP_Y
     }
   }
 
-  let top = PAD
-  for (const root of roots) {
-    measure(root)
-    place(root, top)
-    top += root.subH + GAP_Y * 2
+  measure(items[0])
+  place(items[0], TREE_PAD)
+
+  const baseWidth = Math.round(TREE_PAD * 2 + colX[maxDepth] + colWidth[maxDepth])
+  const baseHeight = Math.round(Math.max(140, TREE_PAD * 2 + items[0].subH))
+  const layout = {
+    items,
+    byId: new Map(items.map(item => [item.id, item])),
+    root: items[0],
+    levels: maxDepth + 1,
+    width: baseWidth,
+    height: baseHeight,
+    floatItems: [],
   }
+  if (!floaters.length) return layout
 
-  const width = PAD * 2 + colX[maxDepth] + colWidth[maxDepth]
-  const height = Math.max(PAD * 2 + 60, top + PAD - GAP_Y * 2)
-  const title = roots.length === 1 ? roots[0].name : '学习大纲'
+  // 漂浮区放在框架下方，横向排开；奇偶错开几像素，看起来是随手贴上去的，不参与层级
+  const wrapRight = Math.max(baseWidth - TREE_PAD, TREE_PAD + 520)
+  let cursorX = TREE_PAD
+  let bandTop = baseHeight - TREE_PAD + FLOAT_BAND_GAP
+  let usedRight = baseWidth
+  for (let i = 0; i < floaters.length; i++) {
+    const floater = floaters[i]
+    const fontSize = 13
+    const w = Math.min(240, Math.max(64, Math.round(textWidth(floater.label, fontSize)) + 28))
+    if (cursorX > TREE_PAD && cursorX + w > wrapRight) {
+      cursorX = TREE_PAD
+      bandTop += FLOAT_H + FLOAT_ROW_GAP
+    }
+    const drift = i % 2 === 1 ? 7 : 0
+    layout.floatItems.push({
+      id: floater.id,
+      label: floater.label,
+      note: floater.note,
+      fontSize,
+      w,
+      h: FLOAT_H,
+      x: cursorX,
+      cy: bandTop + drift + FLOAT_H / 2,
+    })
+    cursorX += w + FLOAT_GAP_X
+    usedRight = Math.max(usedRight, cursorX - FLOAT_GAP_X + TREE_PAD)
+  }
+  layout.width = Math.round(Math.max(baseWidth, usedRight))
+  layout.height = Math.round(bandTop + FLOAT_H + TREE_PAD + 8)
+  return layout
+}
 
+/** 父子之间用肘形贝塞尔，比直线更容易看出从属关系 */
+function treeEdgePath(parent, item) {
+  const x1 = parent.x + parent.w
+  const y1 = parent.cy
+  const x2 = item.x
+  const y2 = item.cy
+  const bend = Math.max(22, (x2 - x1) * 0.5)
+  return `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`
+}
+
+/** 导出：把同一份布局渲染成独立 SVG 文件 */
+function buildGraphSvg(root, floaters = []) {
+  const layout = layoutTree(root, floaters)
+  if (!layout) return null
   const edges = []
   const boxes = []
-  for (const item of items) {
-    const parent = item.parent
+  for (const item of layout.items) {
+    const parent = item.parentId ? layout.byId.get(item.parentId) : null
     if (parent) {
-      const x1 = parent.x + parent.w
-      const y1 = parent.cy
-      const x2 = item.x
-      const y2 = item.cy
-      const bend = Math.max(24, (x2 - x1) * 0.45)
-      edges.push(`<path d="M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}" fill="none" stroke="#cbd5e1" stroke-width="1.6"/>`)
+      edges.push(`<path d="${treeEdgePath(parent, item)}" fill="none" stroke="#94a3b8" stroke-width="1.8"/>`)
     }
     const style = SVG_NODE_STYLES[Math.min(item.depth, SVG_NODE_STYLES.length - 1)]
     boxes.push(
-      `<g class="node" data-depth="${item.depth}" data-name="${escapeXml(item.name)}">` +
-        `<rect x="${item.x}" y="${item.cy - item.h / 2}" width="${item.w}" height="${item.h}" rx="9" fill="${style.fill}" stroke="${style.stroke}" stroke-width="1.4"/>` +
-        `<text x="${item.x + item.w / 2}" y="${item.cy}" text-anchor="middle" dominant-baseline="central" font-size="${item.fontSize}" font-weight="${item.depth === 0 ? 700 : 500}" fill="${style.text}">${escapeXml(item.name)}</text>` +
+      `<g class="node" data-depth="${item.depth}" data-name="${escapeXml(item.label)}">` +
+        `<rect x="${item.x}" y="${item.cy - item.h / 2}" width="${item.w}" height="${item.h}" rx="8" fill="${style.fill}" stroke="${style.stroke}" stroke-width="1.4"/>` +
+        `<text x="${item.x + item.w / 2}" y="${item.cy}" text-anchor="middle" dominant-baseline="central" font-size="${item.fontSize}" font-weight="${item.depth === 0 ? 700 : 500}" fill="${style.text}">${escapeXml(item.label)}</text>` +
       `</g>`
     )
   }
-
+  const floats = (layout.floatItems || []).map(item =>
+    `<g class="floater" data-float="true" data-name="${escapeXml(item.label)}">` +
+      `<rect x="${item.x}" y="${item.cy - item.h / 2}" width="${item.w}" height="${item.h}" rx="${item.h / 2}" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2" stroke-dasharray="4 3"/>` +
+      `<text x="${item.x + item.w / 2}" y="${item.cy}" text-anchor="middle" dominant-baseline="central" font-size="${item.fontSize}" font-weight="400" fill="#64748b">${escapeXml(item.label)}</text>` +
+    `</g>`
+  )
+  const title = root.label || '知识图谱'
   const svg = [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="${SVG_FONT}">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${layout.width}" height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}" font-family="${SVG_FONT}">`,
     `<title>${escapeXml(title)}</title>`,
     `<rect width="100%" height="100%" fill="#ffffff"/>`,
     ...edges,
     ...boxes,
+    ...floats,
     `</svg>`,
   ].join('\n')
-
-  return { svg, title, width, height }
+  return { svg, title, width: layout.width, height: layout.height }
 }
 
 /* ============================================================
-   知识图谱：把模型返回的 nodes/edges 画成真正的图
+   图谱解析：模型只要给出一棵树，前端不做「自由连边」
    ============================================================ */
 
-const GRAPH_W = 1000
-const GRAPH_H = 640
-const GRAPH_GROUP_COLORS = ['#2563eb', '#7c3aed', '#059669', '#d97706', '#db2777', '#0891b2']
+const GRAPH_MAX_NODES = 28
+
+function cleanLabel(value, max = 22) {
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim()
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+}
+
+function cleanNote(value) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 150)
+}
+
+/** 嵌套结构：{label, note, children:[...]} */
+function nestedTree(node, seq, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > TREE_MAX_DEPTH) return null
+  const label = cleanLabel(node.label ?? node.name ?? node.title ?? node.id)
+  if (!label) return null
+  const children = []
+  for (const raw of Array.isArray(node.children) ? node.children : []) {
+    const child = nestedTree(raw, seq, depth + 1)
+    if (child) children.push(child)
+  }
+  // id 只用于 React key 和父子引用，模型给的 id 可能重复，这里统一重发
+  return { id: `g${seq.next++}`, label, note: cleanNote(node.note ?? node.description ?? node.summary), children }
+}
+
+/** 扁平结构：nodes + parent（或 edges 推断父子），兼容模型少写 children 的情况 */
+function flatTree(rawNodes, rawEdges) {
+  const list = []
+  const byKey = new Map()
+  for (const raw of rawNodes) {
+    if (!raw || typeof raw !== 'object') continue
+    const label = cleanLabel(raw.label ?? raw.name ?? raw.title ?? raw.id)
+    if (!label) continue
+    const id = String(raw.id ?? `n${list.length + 1}`)
+    if (byKey.has(id)) continue
+    const node = {
+      id,
+      label,
+      note: cleanNote(raw.note ?? raw.description ?? raw.summary),
+      children: [],
+      parentKey: raw.parent ?? raw.parentId ?? raw.parent_id ?? null,
+    }
+    list.push(node)
+    byKey.set(id, node)
+    if (!byKey.has(label)) byKey.set(label, node)
+  }
+  if (!list.length) return null
+
+  for (const edge of rawEdges) {
+    const source = byKey.get(String(edge?.source ?? edge?.from ?? ''))
+    const target = byKey.get(String(edge?.target ?? edge?.to ?? ''))
+    if (!source || !target || source === target) continue
+    if (target.parentKey == null) target.parentKey = source.id
+  }
+
+  const roots = []
+  for (const node of list) {
+    const parent = node.parentKey != null ? byKey.get(String(node.parentKey)) : null
+    if (parent && parent !== node) parent.children.push(node)
+    else roots.push(node)
+  }
+
+  // 成环的节点从根走不到，断开父引用后提升为根，避免整块丢失
+  const reachable = new Set()
+  const stack = [...roots]
+  while (stack.length) {
+    const node = stack.pop()
+    if (reachable.has(node)) continue
+    reachable.add(node)
+    stack.push(...node.children)
+  }
+  for (const node of list) {
+    if (reachable.has(node)) continue
+    node.children = node.children.filter(child => child !== node)
+    roots.push(node)
+  }
+
+  if (roots.length === 1) return roots[0]
+  if (!roots.length) return null
+  return { id: 'root', label: '知识框架', note: '', children: roots }
+}
+
+/** 限制节点数与深度，同一父节点下同名概念只保留第一次出现的 */
+function capTree(root) {
+  let budget = GRAPH_MAX_NODES
+
+  function walk(node, depth) {
+    if (budget <= 0) return null
+    budget--
+    const seen = new Set()
+    const children = []
+    if (depth < TREE_MAX_DEPTH) {
+      for (const child of node.children || []) {
+        if (budget <= 0) break
+        if (seen.has(child.label)) continue
+        seen.add(child.label)
+        const built = walk(child, depth + 1)
+        if (built) children.push(built)
+      }
+    }
+    return { ...node, children }
+  }
+
+  const tree = walk(root, 0)
+  if (!tree) return null
+  let count = 0
+  ;(function countNodes(node) {
+    count++
+    for (const child of node.children) countNodes(child)
+  })(tree)
+  return count >= 3 ? { tree, count } : null
+}
 
 /**
  * 模型可能返回纯 JSON、```json 代码块，或前后夹一段解释。
- * 统一剥出来再校验；结构不对就返回 null，由调用方降级成文本。
+ * 只接受「单根树」：嵌套 children，或 nodes + parent/edges。
+ * 结构不对就返回 null，由调用方降级成文本。
  */
 function parseGraphPayload(raw) {
   if (!raw) return null
@@ -695,271 +904,188 @@ function parseGraphPayload(raw) {
     return null
   }
 
-  const rawNodes = Array.isArray(data?.nodes) ? data.nodes : Array.isArray(data?.vertices) ? data.vertices : null
-  if (!rawNodes || rawNodes.length < 2) return null
-
-  const nodes = []
-  const byKey = new Map()
-  for (let i = 0; i < rawNodes.length && nodes.length < 30; i++) {
-    const item = rawNodes[i] || {}
-    const label = String(item.label ?? item.name ?? item.id ?? '').trim().slice(0, 24)
-    if (!label) continue
-    if (byKey.has(label)) continue
-    const id = String(item.id ?? `n${i + 1}`)
-    if (byKey.has(id)) continue
-    const node = {
-      id,
-      label,
-      group: String(item.group ?? item.type ?? item.category ?? '').trim().slice(0, 12),
-      note: String(item.note ?? item.description ?? item.summary ?? '').trim().slice(0, 160),
-    }
-    nodes.push(node)
-    byKey.set(id, node)
-    byKey.set(label, node)
+  const seq = { next: 1 }
+  const nested = data?.root ?? data?.tree ?? data?.graph ?? (data?.nodes && !Array.isArray(data.nodes) ? data.nodes : null)
+  let tree = null
+  if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+    tree = nestedTree(nested, seq)
+  } else if (Array.isArray(data?.nodes)) {
+    const edges = Array.isArray(data?.edges) ? data.edges : Array.isArray(data?.links) ? data.links : []
+    tree = flatTree(data.nodes, edges)
   }
-  if (nodes.length < 2) return null
+  if (!tree) return null
 
-  const rawEdges = Array.isArray(data?.edges) ? data.edges : Array.isArray(data?.links) ? data.links : []
-  const edges = []
-  const seen = new Set()
-  for (let i = 0; i < rawEdges.length && edges.length < 60; i++) {
-    const item = rawEdges[i] || {}
-    const source = byKey.get(String(item.source ?? item.from ?? ''))
-    const target = byKey.get(String(item.target ?? item.to ?? ''))
-    if (!source || !target || source.id === target.id) continue
-    const label = String(item.label ?? item.relation ?? item.type ?? '').trim().slice(0, 10)
-    const key = `${source.id}->${target.id}->${label}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    edges.push({ id: `e${edges.length + 1}`, source: source.id, target: target.id, label })
-  }
-
-  return { nodes, edges }
+  // 先把「新分支」这类占位节点摘出去，别让它们占层级预算
+  const split = splitPlaceholders(tree)
+  if (!split) return null
+  const capped = capTree(split.tree)
+  if (!capped) return null
+  const layout = layoutTree(capped.tree, split.floaters)
+  if (!layout) return null
+  return { tree: capped.tree, floaters: split.floaters, count: capped.count, levels: layout.levels }
 }
 
-/** 简易力导向：斥力 + 连线弹簧 + 向心引力，迭代后直接定稿（不跑 rAF，省电也好测） */
-function layoutGraph(nodes, edges, seed = 0) {
-  const n = nodes.length
-  const spin = seed * 0.618 * Math.PI
-  const points = nodes.map((_, i) => {
-    const angle = (i / Math.max(1, n)) * Math.PI * 2 - Math.PI / 2 + spin
-    const radius = Math.min(GRAPH_W, GRAPH_H) * 0.33 * (1 + 0.08 * Math.sin(seed * 1.7 + i))
-    return {
-      x: GRAPH_W / 2 + Math.cos(angle) * radius,
-      y: GRAPH_H / 2 + Math.sin(angle) * radius,
-      vx: 0,
-      vy: 0,
-    }
-  })
-  const index = new Map(nodes.map((node, i) => [node.id, i]))
-  const links = edges
-    .map(edge => [index.get(edge.source), index.get(edge.target)])
-    .filter(([a, b]) => a != null && b != null && a !== b)
-
-  const repulse = 260000
-  const linkDistance = 200
-  const linkStrength = 0.022
-  const gravity = 0.012
-
-  for (let iter = 0; iter < 400; iter++) {
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        let dx = points[i].x - points[j].x
-        let dy = points[i].y - points[j].y
-        let d2 = dx * dx + dy * dy
-        if (d2 < 1) { dx = 1; dy = 0; d2 = 1 }
-        const d = Math.sqrt(d2)
-        const force = repulse / d2
-        const fx = (dx / d) * force
-        const fy = (dy / d) * force
-        points[i].vx += fx; points[i].vy += fy
-        points[j].vx -= fx; points[j].vy -= fy
-      }
-    }
-    for (const [a, b] of links) {
-      const dx = points[b].x - points[a].x
-      const dy = points[b].y - points[a].y
-      const d = Math.max(1, Math.hypot(dx, dy))
-      const force = (d - linkDistance) * linkStrength
-      const fx = (dx / d) * force
-      const fy = (dy / d) * force
-      points[a].vx += fx; points[a].vy += fy
-      points[b].vx -= fx; points[b].vy -= fy
-    }
-    for (const p of points) {
-      p.vx += (GRAPH_W / 2 - p.x) * gravity
-      p.vy += (GRAPH_H / 2 - p.y) * gravity
-      p.vx *= 0.82
-      p.vy *= 0.82
-      p.x += Math.max(-14, Math.min(14, p.vx))
-      p.y += Math.max(-14, Math.min(14, p.vy))
-    }
-  }
-
-  const pad = 76
-  const result = {}
-  points.forEach((p, i) => {
-    result[nodes[i].id] = {
-      x: Math.max(pad, Math.min(GRAPH_W - pad, p.x)),
-      y: Math.max(pad, Math.min(GRAPH_H - pad, p.y)),
-    }
-  })
-  return result
-}
-
-/** 知识图谱画布：可拖节点、悬停高亮邻居、点击看解释 */
-function KnowledgeGraph({ nodes, edges, seed = 0 }) {
-  const svgRef = useRef(null)
-  // 父组件用 key 强制重建画布，所以这里不需要在 effect 里重置状态
-  const basePositions = useMemo(() => layoutGraph(nodes, edges, seed), [nodes, edges, seed])
-  // 按主题出现顺序取色，避免哈希撞色导致两个主题长得一样
-  const groups = useMemo(() => Array.from(new Set(nodes.map(node => node.group || ''))), [nodes])
-  const colorOf = group => GRAPH_GROUP_COLORS[Math.max(0, groups.indexOf(group || '')) % GRAPH_GROUP_COLORS.length]
-  const [dragged, setDragged] = useState({})
-  const [drag, setDrag] = useState(null)
+/** 知识图谱画布：固定层级布局，悬停高亮整条路径，点节点看解释 */
+function KnowledgeGraph({ tree, floaters = [] }) {
+  const layout = useMemo(() => layoutTree(tree), [tree])
   const [hoverId, setHoverId] = useState(null)
   const [selectedId, setSelectedId] = useState(null)
-  const positions = useMemo(() => ({ ...basePositions, ...dragged }), [basePositions, dragged])
 
-  const selected = nodes.find(node => node.id === selectedId) || null
+  const childrenOf = useMemo(() => {
+    const map = new Map()
+    for (const item of layout?.items || []) {
+      if (!item.parentId) continue
+      if (!map.has(item.parentId)) map.set(item.parentId, [])
+      map.get(item.parentId).push(item.id)
+    }
+    return map
+  }, [layout])
 
-  function toSvgPoint(e) {
-    const svg = svgRef.current
-    if (!svg || !svg.getScreenCTM) return null
-    const point = svg.createSVGPoint()
-    point.x = e.clientX
-    point.y = e.clientY
-    const mapped = point.matrixTransform(svg.getScreenCTM().inverse())
-    return { x: mapped.x, y: mapped.y }
-  }
+  const active = useMemo(() => {
+    if (!hoverId || !layout) return null
+    const set = new Set([hoverId])
+    let cursor = layout.byId.get(hoverId)
+    while (cursor?.parentId) {
+      const parent = layout.byId.get(cursor.parentId)
+      if (!parent) break
+      set.add(parent.id)
+      cursor = parent
+    }
+    const stack = [hoverId]
+    while (stack.length) {
+      const id = stack.pop()
+      for (const childId of childrenOf.get(id) || []) {
+        if (set.has(childId)) continue
+        set.add(childId)
+        stack.push(childId)
+      }
+    }
+    return set
+  }, [hoverId, layout, childrenOf])
 
-  function handlePointerDown(e, node) {
-    const point = toSvgPoint(e)
-    if (!point) return
-    const current = positions[node.id]
-    setDrag({ id: node.id, offsetX: current.x - point.x, offsetY: current.y - point.y })
-    setSelectedId(node.id)
-    e.currentTarget.setPointerCapture?.(e.pointerId)
-    e.preventDefault()
-  }
+  const allById = useMemo(() => {
+    const map = new Map(layout?.byId || [])
+    for (const item of floaters) map.set(item.id, item)
+    return map
+  }, [layout, floaters])
 
-  function handlePointerMove(e) {
-    if (!drag) return
-    const point = toSvgPoint(e)
-    if (!point) return
-    const x = Math.max(40, Math.min(GRAPH_W - 40, point.x + drag.offsetX))
-    const y = Math.max(40, Math.min(GRAPH_H - 40, point.y + drag.offsetY))
-    setDragged(prev => ({ ...prev, [drag.id]: { x, y } }))
-  }
-
-  const neighbors = new Map()
-  for (const edge of edges) {
-    if (!neighbors.has(edge.source)) neighbors.set(edge.source, new Set())
-    if (!neighbors.has(edge.target)) neighbors.set(edge.target, new Set())
-    neighbors.get(edge.source).add(edge.target)
-    neighbors.get(edge.target).add(edge.source)
-  }
-
-  function dimmed(nodeId) {
-    if (drag && drag.id === nodeId) return false
-    if (!hoverId) return false
-    if (hoverId === nodeId) return false
-    return !(neighbors.get(hoverId)?.has(nodeId))
-  }
+  if (!layout) return null
+  const selected = selectedId ? allById.get(selectedId) : null
 
   return (
     <div>
-      <svg
-        ref={svgRef}
-        data-testid="graph-canvas"
-        viewBox={`0 0 ${GRAPH_W} ${GRAPH_H}`}
-        style={{ width: '100%', height: 'auto', display: 'block', touchAction: 'none', userSelect: 'none', cursor: drag ? 'grabbing' : 'default' }}
-        onPointerMove={handlePointerMove}
-        onPointerUp={() => setDrag(null)}
-        onPointerLeave={() => { setDrag(null); setHoverId(null) }}
-      >
-        <defs>
-          <marker id="graph-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8" />
-          </marker>
-        </defs>
+      <div style={{ border: '1px solid #e5e7eb', borderRadius: '10px', backgroundColor: '#fcfdff', overflow: 'auto', maxHeight: '58vh' }}>
+        <svg
+          data-testid="graph-canvas"
+          viewBox={`0 0 ${layout.width} ${layout.height}`}
+          preserveAspectRatio="xMidYMid meet"
+          style={{ display: 'block', width: '100%', maxWidth: `${layout.width}px`, height: 'auto', maxHeight: '58vh', margin: '0 auto', userSelect: 'none' }}
+        >
+          {layout.items.map(item => {
+            const parent = item.parentId ? layout.byId.get(item.parentId) : null
+            if (!parent) return null
+            const onPath = active ? active.has(item.id) && active.has(parent.id) : false
+            return (
+              <path
+                key={`edge-${item.id}`}
+                data-testid="graph-edge"
+                data-from={parent.id}
+                data-to={item.id}
+                d={treeEdgePath(parent, item)}
+                fill="none"
+                stroke={onPath ? '#475569' : '#94a3b8'}
+                strokeWidth={onPath ? 2 : 1.5}
+                opacity={active && !onPath ? 0.3 : 1}
+              />
+            )
+          })}
 
-        {edges.map(edge => {
-          const a = positions[edge.source]
-          const b = positions[edge.target]
-          if (!a || !b) return null
-          const dx = b.x - a.x
-          const dy = b.y - a.y
-          const len = Math.max(1, Math.hypot(dx, dy))
-          const x1 = a.x + (dx / len) * 14
-          const y1 = a.y + (dy / len) * 14
-          const x2 = b.x - (dx / len) * 14
-          const y2 = b.y - (dy / len) * 14
-          const active = hoverId === edge.source || hoverId === edge.target
-          return (
-            <g key={edge.id} data-testid="graph-edge" data-from={edge.source} data-to={edge.target} opacity={hoverId && !active ? 0.15 : 1}>
-              <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={active ? '#475569' : '#cbd5e1'} strokeWidth={active ? 2 : 1.5} markerEnd="url(#graph-arrow)" />
-              {edge.label && (
+          {layout.items.map(item => {
+            const style = SVG_NODE_STYLES[Math.min(item.depth, SVG_NODE_STYLES.length - 1)]
+            const faded = active ? !active.has(item.id) : false
+            const isSelected = selectedId === item.id
+            return (
+              <g
+                key={item.id}
+                data-testid="graph-node"
+                data-label={item.label}
+                data-depth={item.depth}
+                data-parent={item.parentId || ''}
+                opacity={faded ? 0.24 : 1}
+                style={{ cursor: 'pointer' }}
+                onPointerEnter={() => setHoverId(item.id)}
+                onPointerLeave={() => setHoverId(prev => (prev === item.id ? null : prev))}
+                onClick={() => setSelectedId(prev => (prev === item.id ? null : item.id))}
+              >
+                <rect
+                  x={item.x}
+                  y={item.cy - item.h / 2}
+                  width={item.w}
+                  height={item.h}
+                  rx="8"
+                  fill={style.fill}
+                  stroke={isSelected ? '#0f172a' : style.stroke}
+                  strokeWidth={isSelected ? 2 : 1.4}
+                />
                 <text
-                  data-testid="graph-edge-label"
-                  x={(x1 + x2) / 2}
-                  y={(y1 + y2) / 2 - 6}
+                  x={item.x + item.w / 2}
+                  y={item.cy}
                   textAnchor="middle"
-                  fontSize="12"
-                  fill="#64748b"
-                  stroke="white"
-                  strokeWidth="4"
-                  paintOrder="stroke"
+                  dominantBaseline="central"
+                  fontSize={item.fontSize}
+                  fontWeight={item.depth === 0 ? 700 : 500}
+                  fill={style.text}
                   style={{ pointerEvents: 'none' }}
                 >
-                  {edge.label}
+                  {item.label}
                 </text>
-              )}
-            </g>
-          )
-        })}
+              </g>
+            )
+          })}
+        </svg>
+      </div>
 
-        {nodes.map(node => {
-          const pos = positions[node.id]
-          if (!pos) return null
-          const color = colorOf(node.group)
-          const isSelected = selectedId === node.id
-          const faded = dimmed(node.id)
-          return (
-            <g
-              key={node.id}
-              data-testid="graph-node"
-              data-label={node.label}
-              transform={`translate(${pos.x}, ${pos.y})`}
-              opacity={faded ? 0.25 : 1}
-              style={{ cursor: drag?.id === node.id ? 'grabbing' : 'grab' }}
-              onPointerDown={e => handlePointerDown(e, node)}
-              onPointerEnter={() => setHoverId(node.id)}
-              onPointerLeave={() => setHoverId(prev => (prev === node.id ? null : prev))}
+      {floaters.length > 0 && (
+        <div data-testid="graph-floaters" style={{ marginTop: '10px', display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+          <span style={{ fontSize: '11px', color: '#9ca3af' }}>没归入层级：</span>
+          {floaters.map(item => (
+            <span
+              key={item.id}
+              data-testid="graph-floater"
+              data-label={item.label}
+              onClick={() => setSelectedId(prev => (prev === item.id ? null : item.id))}
+              style={{
+                cursor: 'pointer',
+                padding: '4px 12px',
+                borderRadius: '999px',
+                border: `1px dashed ${selectedId === item.id ? '#475569' : '#cbd5e1'}`,
+                backgroundColor: selectedId === item.id ? '#eef2f7' : '#f8fafc',
+                color: '#64748b',
+                fontSize: '13px',
+                lineHeight: 1.5,
+              }}
             >
-              {isSelected && <circle r="21" fill="none" stroke={color} strokeWidth="2" strokeDasharray="4 3" />}
-              <circle r="14" fill={color} fillOpacity={hoverId === node.id ? 0.95 : 0.82} stroke="white" strokeWidth="2" />
-              <text y="34" textAnchor="middle" fontSize="13" fontWeight="600" fill="#1f2937" stroke="white" strokeWidth="4" paintOrder="stroke" style={{ pointerEvents: 'none' }}>
-                {node.label}
-              </text>
-            </g>
-          )
-        })}
-      </svg>
+              {item.label}
+            </span>
+          ))}
+        </div>
+      )}
 
       {selected ? (
         <div data-testid="graph-detail" style={{ marginTop: '10px', padding: '12px 14px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', display: 'flex', gap: '10px', alignItems: 'flex-start' }}>
-          <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: colorOf(selected.group), marginTop: '6px', flexShrink: 0 }} />
+          <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: selected.depth == null ? '#94a3b8' : SVG_NODE_STYLES[Math.min(selected.depth, SVG_NODE_STYLES.length - 1)].stroke, marginTop: '6px', flexShrink: 0 }} />
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: '13px', fontWeight: 600, color: '#1f2937' }}>
               {selected.label}
-              {selected.group && <span style={{ marginLeft: '8px', fontSize: '11px', fontWeight: 500, color: '#6b7280' }}>{selected.group}</span>}
+              <span style={{ marginLeft: '8px', fontSize: '11px', fontWeight: 500, color: '#6b7280' }}>
+                {selected.depth == null ? '未归类' : `第 ${selected.depth + 1} 层`}
+              </span>
             </div>
             <div style={{ fontSize: '12px', color: '#4b5563', marginTop: '3px', lineHeight: 1.7 }}>{selected.note || '模型没有给这个名词写解释。'}</div>
           </div>
         </div>
       ) : (
-        <div style={{ marginTop: '8px', fontSize: '11px', color: '#9ca3af' }}>拖动节点可以调整布局；鼠标悬停会高亮相邻关系；点节点看解释。</div>
+        <div style={{ marginTop: '8px', fontSize: '11px', color: '#9ca3af' }}>悬停节点会高亮它所在的整条层级路径；点节点看解释。虚线框里的词没有归入层级，模型没想好放哪，先让它们飘在外面。</div>
       )}
     </div>
   )
@@ -1037,22 +1163,6 @@ export default function Home() {
     setTestStatus(null)
   }
 
-  function exportMindMapSvg() {
-    const result = buildMindMapSvg(outline)
-    if (!result) return
-    const stamp = new Date().toISOString().slice(0, 10)
-    const safeTitle = result.title.replace(/[\\/:*?"<>|\n\r]+/g, ' ').trim().slice(0, 40) || '思维导图'
-    const blob = new Blob([result.svg], { type: 'image/svg+xml;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `${safeTitle} 思维导图 ${stamp}.svg`
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
-  }
-
   function clearLocalData() {
     if (!window.confirm('确定清空本机保存的大纲、对话和分屏布局吗？此操作不可撤销。')) return
     try { localStorage.removeItem(STORAGE_KEY) } catch {}
@@ -1115,7 +1225,7 @@ export default function Home() {
   // ===== 右键菜单 / 查重弹窗 / 知识图谱 =====
   const [contextMenu, setContextMenu] = useState(null)
   const [dupDialog, setDupDialog] = useState(null)
-  const [graph, setGraph] = useState({ open: false, text: '', loading: false, error: '', nodes: null, edges: null, parsed: false, received: 0, build: 0 })
+  const [graph, setGraph] = useState({ open: false, text: '', loading: false, error: '', tree: null, floaters: [], count: 0, levels: 0, received: 0 })
 
   // ===== 持久化 =====
   // 未登录：只写 localStorage。登录后：localStorage 当缓存，服务端存档是权威。
@@ -1888,23 +1998,25 @@ function applySavedState(saved) {
     const terms = Array.from(collectAllNames(outline)).filter(Boolean)
     if (terms.length === 0) return
 
-    setGraph(g => ({ open: true, text: '', loading: true, error: '', nodes: null, edges: null, parsed: false, received: 0, build: (g.build || 0) + 1 }))
+    setGraph(g => ({ open: true, text: '', loading: true, error: '', tree: null, floaters: [], count: 0, levels: 0, received: 0 }))
 
     const messages = [
-      { role: 'system', content: '你是知识图谱构建器。只输出严格 JSON，不要代码块，不要任何解释文字。' },
+      { role: 'system', content: '你是学科知识框架构建器。只输出严格 JSON，不要代码块，不要任何解释文字。' },
       {
         role: 'user',
-        content: `以下是用户在大纲里积累的名词：${terms.join('、')}。
+        content: `以下是用户在学习过程中随手记下的名词（顺序是学习顺序，不代表学科结构）：${terms.join('、')}。
 
-请把它们组织成一张知识图谱，只输出 JSON，格式：
-{"nodes":[{"id":"n1","label":"名词","group":"主题分类","note":"一句话解释，不超过60字"}],"edges":[{"source":"n1","target":"n2","label":"关系，2到6个字，如：属于、依赖、应用于、区别于"}]}
+请把它们重新整理成一份「学科知识框架」，只输出 JSON，格式：
+{"root":{"label":"学科或领域名","note":"一句话说明","children":[{"label":"子领域","note":"一句话说明","children":[{"label":"核心概念","note":"一句话说明","children":[]}]}]}}
 
 要求：
-1. 覆盖上面列出的全部名词，不要遗漏；
-2. 可补充必要的中间概念，但节点总数不超过 20；
-3. edges 里的 source/target 必须是 nodes 中存在的 id；
-4. 每个节点至少连一条边，关系方向符合语义；
-5. 全部用中文，不要输出 Markdown、注释或 JSON 以外的文字。`
+1. 按学科内在的上下位关系分层：领域 → 子领域 → 核心概念 → 具体方法/定理；不要沿用用户的学习顺序，也不要照抄大纲的父子关系；
+2. 只有一个根节点；3 到 4 层为宜，最多 5 层；
+3. 覆盖上面列出的全部名词，可以补充必要的上位概念，但总节点不超过 28 个；
+4. 同一层内概念的抽象粒度要一致，同级之间不要重叠或包含；
+5. 每个节点（包括根）都写一句不超过 50 字的中文解释；
+6. label 用名词短语，不要写句子；
+7. 想不出内容的分支直接省略，不要输出「新分支」「新节点」「其他」这类占位词；只输出 JSON。`
       }
     ]
 
@@ -1916,14 +2028,31 @@ function applySavedState(saved) {
       }, llmConfig)
       const parsed = parseGraphPayload(acc)
       if (parsed) {
-        setGraph(g => ({ ...g, loading: false, nodes: parsed.nodes, edges: parsed.edges, parsed: true }))
+        setGraph(g => ({ ...g, loading: false, tree: parsed.tree, floaters: parsed.floaters, count: parsed.count, levels: parsed.levels }))
       } else {
-       // 模型没按结构返回：降级成文本，至少别让用户看到一坨 JSON 或空白
-        setGraph(g => ({ ...g, loading: false, parsed: false }))
+        // 模型没按结构返回：降级成文本，至少别让用户看到一坨 JSON 或空白
+        setGraph(g => ({ ...g, loading: false }))
       }
     } catch (err) {
       setGraph(g => ({ ...g, loading: false, error: explainChatError(err) }))
     }
+  }
+
+  function exportGraphSvg() {
+    if (!graph.tree) return
+    const result = buildGraphSvg(graph.tree, graph.floaters)
+    if (!result) return
+    const stamp = new Date().toISOString().slice(0, 10)
+    const safeTitle = result.title.replace(/[\\/:*?"<>|\n\r]+/g, ' ').trim().slice(0, 40) || '知识图谱'
+    const blob = new Blob([result.svg], { type: 'image/svg+xml;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${safeTitle} 知识图谱 ${stamp}.svg`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   // ===== 大纲长按拖拽 =====
@@ -2025,9 +2154,6 @@ function applySavedState(saved) {
         <div style={{ padding: '16px 8px 0', flexShrink: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', paddingLeft: '8px' }}>
             <h2 style={{ fontSize: '12px', fontWeight: 'bold', color: '#6b7280', margin: 0, letterSpacing: '0.05em' }}>学习大纲</h2>
-            <button data-testid="export-svg" onClick={exportMindMapSvg} disabled={outline.length === 0}
-              title={outline.length === 0 ? '大纲还是空的' : '导出为 SVG 思维导图'}
-              style={{ width: '22px', height: '22px', padding: 0, border: '1px solid #e5e7eb', borderRadius: '6px', backgroundColor: 'white', color: outline.length === 0 ? '#d1d5db' : '#6b7280', fontSize: '13px', lineHeight: 1, cursor: outline.length === 0 ? 'default' : 'pointer' }}>↓</button>
             <button data-testid="sidebar-collapse" onClick={() => setOutlineCollapsed(true)} title="折叠大纲"
               style={{ width: '22px', height: '22px', padding: 0, border: '1px solid #e5e7eb', borderRadius: '6px', backgroundColor: 'white', color: '#6b7280', fontSize: '12px', lineHeight: 1, cursor: 'pointer' }}>«</button>
           </div>
@@ -2481,18 +2607,25 @@ function applySavedState(saved) {
             <div style={{ padding: '14px 20px', borderBottom: '1px solid #e5e7eb', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <h3 style={{ fontSize: '16px', fontWeight: 'bold', color: '#1f2937' }}>
                 🕸️ 知识图谱
-                {graph.parsed && (
+                {graph.tree && (
                   <span style={{ marginLeft: '10px', fontSize: '12px', fontWeight: 400, color: '#9ca3af' }}>
-                    {graph.nodes.length} 个节点 · {graph.edges.length} 条关系
+                    {graph.count} 个节点 · {graph.levels} 层
+                    {graph.floaters?.length ? ` · ${graph.floaters.length} 个未归类` : ''}
                   </span>
                 )}
               </h3>
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                {graph.parsed && (
-                  <button data-testid="graph-relayout" onClick={() => setGraph(g => ({ ...g, build: (g.build || 0) + 1 }))}
-                    style={{ border: '1px solid #e5e7eb', background: 'white', color: '#4b5563', fontSize: '12px', padding: '4px 10px', borderRadius: '6px', cursor: 'pointer' }}>
-                    重新布局
-                  </button>
+                {graph.tree && (
+                  <>
+                    <button data-testid="graph-export" onClick={exportGraphSvg}
+                      style={{ border: '1px solid #e5e7eb', background: 'white', color: '#4b5563', fontSize: '12px', padding: '4px 10px', borderRadius: '6px', cursor: 'pointer' }}>
+                      导出 SVG
+                    </button>
+                    <button data-testid="graph-relayout" onClick={generateGraph}
+                      style={{ border: '1px solid #e5e7eb', background: 'white', color: '#4b5563', fontSize: '12px', padding: '4px 10px', borderRadius: '6px', cursor: 'pointer' }}>
+                      重新生成
+                    </button>
+                  </>
                 )}
                 <span data-testid="graph-close" onClick={() => setGraph(g => ({ ...g, open: false }))} style={{ cursor: 'pointer', color: '#9ca3af', fontSize: '18px' }}>×</span>
               </div>
@@ -2500,17 +2633,15 @@ function applySavedState(saved) {
             <div style={{ padding: '16px 20px 20px', overflowY: 'auto', flex: 1 }}>
               {graph.loading && (
                 <div style={{ color: '#6b7280', fontSize: '13px', padding: '24px 0' }}>
-                  ⏳ 正在构建关系图…{graph.received ? `已接收 ${graph.received} 字` : ''}
+                  ⏳ 正在梳理学科层级…{graph.received ? `已接收 ${graph.received} 字` : ''}
                 </div>
               )}
               {graph.error && <div style={{ color: '#dc2626', fontSize: '13px' }}>❌ {graph.error}</div>}
-              {graph.parsed && (
-                <KnowledgeGraph key={graph.build} seed={graph.build} nodes={graph.nodes} edges={graph.edges} />
-              )}
-              {!graph.loading && !graph.error && !graph.parsed && graph.text && (
+              {graph.tree && <KnowledgeGraph tree={graph.tree} floaters={graph.floaters} />}
+              {!graph.loading && !graph.error && !graph.tree && graph.text && (
                 <div>
                   <div data-testid="graph-fallback" style={{ padding: '10px 12px', backgroundColor: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', borderRadius: '8px', fontSize: '12px', marginBottom: '14px', lineHeight: 1.7 }}>
-                    模型没有按「节点 + 关系」的结构返回，已降级为文本。重新生成一次通常就好了。
+                    模型没有按「层级结构」返回，已降级为文本。重新生成一次通常就好了。
                   </div>
                   <MarkdownView text={graph.text} highlights={[]} onTermClick={() => {}} />
                 </div>

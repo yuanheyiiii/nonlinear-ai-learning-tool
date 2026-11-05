@@ -895,18 +895,69 @@ test('划词：同一个词重复标记只保留一次', { tag: ['@F-28'] }, asy
 
 // ---------------------------------------------------------------- 知识图谱
 
-test('知识图谱：以关系图渲染节点与边', { tag: ['@F-29'] }, async ({ page }) => {
+test('知识图谱：按学科层级排成框架图', { tag: ['@F-29'] }, async ({ page }) => {
   await seed(page)
 
   const payload = {
+    root: {
+      label: '机器学习',
+      note: '让模型从数据中学习规律。',
+      children: [
+        {
+          label: '监督学习',
+          note: '用带标签的数据训练模型。',
+          children: [
+            { label: '贝叶斯优化', note: '在不确定目标函数上做全局优化的方法。' },
+            { label: '高斯过程', note: '用先验分布给目标函数建模。' },
+            { label: '采集函数', note: '决定下一个采样点选哪里。' },
+          ],
+        },
+      ],
+    },
+  }
+  await mockChat(page, [JSON.stringify(payload)])
+  await page.goto('/')
+
+  await page.getByTestId('generate-graph').click()
+
+  // 真正的层级图：节点按 depth 对齐，父子之间才连线，而不是一堆自由连边
+  const canvas = page.getByTestId('graph-canvas')
+  await expect(canvas).toBeVisible()
+  await expect(page.getByTestId('graph-node')).toHaveCount(5)
+  await expect(page.getByTestId('graph-edge')).toHaveCount(4)
+  await expect(page.getByTestId('graph-modal')).toContainText('5 个节点 · 3 层')
+
+  await expect(page.locator('[data-testid="graph-node"][data-depth="0"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="graph-node"][data-depth="1"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="graph-node"][data-depth="2"]')).toHaveCount(3)
+  // 根没有父节点，其余每个节点都挂在一个父节点下
+  await expect(page.locator('[data-testid="graph-node"][data-depth="0"][data-parent=""]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="graph-node"][data-parent=""]')).toHaveCount(1)
+
+  // 点节点看解释
+  await page.locator('[data-testid="graph-node"][data-label="高斯过程"] rect').click()
+  await expect(page.getByTestId('graph-detail')).toContainText('高斯过程')
+  await expect(page.getByTestId('graph-detail')).toContainText('先验分布')
+  await expect(page.getByTestId('graph-detail')).toContainText('第 3 层')
+
+  // 重新生成不应丢节点
+  await page.getByTestId('graph-relayout').click()
+  await expect(page.getByTestId('graph-node')).toHaveCount(5)
+})
+
+test('知识图谱：模型返回自由连边时也能补成单根树', { tag: ['@F-29'] }, async ({ page }) => {
+  await seed(page)
+
+  // 兼容旧格式：只有 nodes + edges，没有 children/parent
+  const payload = {
     nodes: [
-      { id: 'n1', label: '贝叶斯优化', group: '优化方法', note: '在不确定目标函数上做全局优化的方法。' },
-      { id: 'n2', label: '高斯过程', group: '概率模型', note: '用先验分布给目标函数建模。' },
-      { id: 'n3', label: '采集函数', group: '采样策略', note: '决定下一个采样点选哪里。' },
+      { id: 'n1', label: '贝叶斯优化', note: '全局优化方法。' },
+      { id: 'n2', label: '高斯过程', note: '目标函数的先验。' },
+      { id: 'n3', label: '采集函数', note: '决定采样位置。' },
     ],
     edges: [
-      { source: 'n2', target: 'n1', label: '服务于' },
-      { source: 'n3', target: 'n1', label: '指导采样' },
+      { source: 'n1', target: 'n2' },
+      { source: 'n1', target: 'n3' },
     ],
   }
   await mockChat(page, [JSON.stringify(payload)])
@@ -914,23 +965,56 @@ test('知识图谱：以关系图渲染节点与边', { tag: ['@F-29'] }, async 
 
   await page.getByTestId('generate-graph').click()
 
-  // 真正的图：SVG 画布 + 节点 + 带关系文字的边，而不是一段 Markdown
-  const canvas = page.getByTestId('graph-canvas')
-  await expect(canvas).toBeVisible()
+  await expect(page.getByTestId('graph-canvas')).toBeVisible()
   await expect(page.getByTestId('graph-node')).toHaveCount(3)
   await expect(page.getByTestId('graph-edge')).toHaveCount(2)
-  await expect(page.getByTestId('graph-modal')).toContainText('3 个节点 · 2 条关系')
-  await expect(canvas).toContainText('服务于')
-  await expect(canvas).toContainText('指导采样')
+  const root = page.locator('[data-testid="graph-node"][data-depth="0"]')
+  await expect(root).toHaveCount(1)
+  await expect(root).toContainText('贝叶斯优化')
+})
 
-  // 点节点看解释
-  await page.locator('[data-testid="graph-node"][data-label="高斯过程"] circle').first().click()
-  await expect(page.getByTestId('graph-detail')).toContainText('高斯过程')
-  await expect(page.getByTestId('graph-detail')).toContainText('先验分布')
+test('知识图谱：无意义的占位节点飘在框架外', { tag: ['@F-29'] }, async ({ page }) => {
+  await seed(page)
 
-  // 重新布局不应丢节点
-  await page.getByTestId('graph-relayout').click()
-  await expect(page.getByTestId('graph-node')).toHaveCount(3)
+  // 模型想不出内容时会吐「新分支」「未分类」，不该把它们当成层级节点
+  const payload = {
+    root: {
+      label: '机器学习',
+      note: '让模型从数据中学习规律。',
+      children: [
+        {
+          label: '监督学习',
+          note: '用带标签的数据训练模型。',
+          children: [
+            { label: '新分支', note: '' },
+            { label: '线性回归', note: '用一条直线拟合数据。' },
+          ],
+        },
+        { label: '未分类', note: '', children: [{ label: '聚类', note: '按相似度把样本分组。' }] },
+      ],
+    },
+  }
+  await mockChat(page, [JSON.stringify(payload)])
+  await page.goto('/')
+
+  await page.getByTestId('generate-graph').click()
+
+  // 占位词不进层级，主树只剩真实概念
+  await expect(page.getByTestId('graph-node')).toHaveCount(4)
+  await expect(page.locator('[data-testid="graph-node"][data-label="新分支"]')).toHaveCount(0)
+  await expect(page.locator('[data-testid="graph-node"][data-label="未分类"]')).toHaveCount(0)
+  // 「未分类」下面挂着真概念，就把真概念提升到上一层
+  await expect(page.locator('[data-testid="graph-node"][data-label="聚类"]')).toHaveAttribute('data-depth', '1')
+
+  // 空占位节点留在漂浮区：不连边，点开显示「未归类」
+  const floater = page.getByTestId('graph-floater')
+  await expect(floater).toHaveCount(1)
+  await expect(floater).toContainText('新分支')
+  await floater.click()
+  await expect(page.getByTestId('graph-detail')).toContainText('未归类')
+
+  await expect(page.getByTestId('graph-modal')).toContainText('4 个节点 · 3 层')
+  await expect(page.getByTestId('graph-modal')).toContainText('1 个未归类')
 })
 
 test('知识图谱：模型返回非结构化内容时降级为文本', { tag: ['@F-29'] }, async ({ page }) => {
@@ -1335,7 +1419,7 @@ test('账号：不同账号的大纲与对话互相隔离', { tag: ['@F-41'] }, 
   await expect(page.getByTestId('msg-user').last()).toContainText('A 的私人笔记')
 })
 
-test('导出：把大纲下载成 SVG 思维导图', { tag: ['@F-42'] }, async ({ page }) => {
+test('导出：把知识图谱下载成 SVG 框架图', { tag: ['@F-42'] }, async ({ page }) => {
   await seed(page, {
     state: {
       version: 1,
@@ -1346,7 +1430,6 @@ test('导出：把大纲下载成 SVG 思维导图', { tag: ['@F-42'] }, async (
           children: [
             { id: 'c1', name: '高斯过程', children: [] },
             { id: 'c2', name: '采集函数', children: [] },
-            { id: 'c3', name: 'A & B', children: [] },
           ],
         },
       ],
@@ -1356,28 +1439,58 @@ test('导出：把大纲下载成 SVG 思维导图', { tag: ['@F-42'] }, async (
       welcome: false,
     },
   })
+
+  const payload = {
+    root: {
+      label: '机器学习',
+      note: '让模型从数据中学习规律。',
+      children: [
+        {
+          label: '监督学习',
+          note: '用带标签的数据训练模型。',
+          children: [
+            { label: '贝叶斯优化', note: '全局优化方法。' },
+            { label: 'A & B', note: '特殊字符要转义。' },
+            { label: '新分支', note: '' },
+          ],
+        },
+      ],
+    },
+  }
+  await mockChat(page, [JSON.stringify(payload)])
   await page.goto('/')
+
+  // 导出口只在图谱弹窗里，大纲侧栏不再有入口
+  await expect(page.getByTestId('export-svg')).toHaveCount(0)
+
+  await page.getByTestId('generate-graph').click()
+  await expect(page.getByTestId('graph-export')).toBeVisible()
 
   const [download] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByTestId('export-svg').click(),
+    page.getByTestId('graph-export').click(),
   ])
 
-  expect(download.suggestedFilename()).toMatch(/贝叶斯优化 思维导图 \d{4}-\d{2}-\d{2}\.svg$/)
+  expect(download.suggestedFilename()).toMatch(/机器学习 知识图谱 \d{4}-\d{2}-\d{2}\.svg$/)
   const svg = fs.readFileSync(await download.path(), 'utf8')
 
-  // 是矢量图，且根/子节点都在里面
+  // 是矢量图，且层级节点都在里面
   expect(svg.startsWith('<svg')).toBe(true)
   expect(svg).toContain('xmlns="http://www.w3.org/2000/svg"')
+  expect(svg).toContain('机器学习')
+  expect(svg).toContain('监督学习')
   expect(svg).toContain('贝叶斯优化')
-  expect(svg).toContain('高斯过程')
-  expect(svg).toContain('采集函数')
 
-  // 结构：4 个节点、根 1 个、一级子节点 3 个、连线 3 条
+  // 结构：4 个节点、3 层、父子连线 3 条
   expect(svg.match(/class="node"/g)).toHaveLength(4)
   expect(svg.match(/data-depth="0"/g)).toHaveLength(1)
-  expect(svg.match(/data-depth="1"/g)).toHaveLength(3)
+  expect(svg.match(/data-depth="1"/g)).toHaveLength(1)
+  expect(svg.match(/data-depth="2"/g)).toHaveLength(2)
   expect(svg.match(/<path /g)).toHaveLength(3)
+
+  // 占位节点不进层级，但要在导出图里以漂浮标签保留
+  expect(svg.match(/data-float="true"/g)).toHaveLength(1)
+  expect(svg).toContain('新分支')
 
   // 特殊字符要转义，否则 SVG 直接解析失败
   expect(svg).toContain('A &amp; B')
