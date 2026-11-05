@@ -13,7 +13,7 @@
 | **`nonlinear/`** | **当前主线原型**（Next.js + JS + DeepSeek） | 交互最全，已支持本地持久化，缺队列 |
 | `Threadscape-share/` | **工程参考原型**（Next.js + TS） | 服务端持有 Key、localStorage 持久化、追问队列、真实资料卡 |
 | `archive/versions/` | 历史代码快照（5 份 RTF） | 只读归档，见其中的 README |
-| `docs/` | 分析与说明文档 | `项目内容分析报告.md` |
+| `docs/` | 分析与说明文档 | `项目内容分析报告.md`、`密码与账号安全.md` |
 | `非线性AI学习工具.pptx` | 12 页汇报稿 | 困境 / 竞品 / 调研 / 方案 |
 | `非线性ai学习工具.docx` | 功能需求清单 | 代码的验收依据 |
 | `竞品分析与市场调研.docx` | Heuristica / mindmax / 元宝 分析 | 决策背景 |
@@ -58,7 +58,7 @@ DATABASE_PATH=./data/app.db PORT=3000 npx next start
 ```
 
 - 存档在 `DATABASE_PATH` 指向的 SQLite 文件里（默认 `nonlinear/data/app.db`），备份就是打包 `data/` 目录；
-- 密码只存 scrypt 哈希，会话用 HttpOnly Cookie（30 天），HTTPS 下自动带 `Secure`，直接 http 访问也能登录；
+- 密码只存 scrypt 哈希，会话用 HttpOnly Cookie（30 天），HTTPS 下自动带 `Secure`，直接 http 访问也能登录；完整的威胁模型、已知限制和部署检查清单见 [docs/密码与账号安全.md](docs/密码与账号安全.md)；
 - **模型 Key 仍由每个人在自己浏览器里填**，服务端只在转发时用它，不落库、不下发别人的 Key；
 - SQLite 需要可写磁盘，所以**不能直接部署到 Vercel** 这类无状态函数平台；要上 Vercel 得把 `lib/db.js` 换成 Postgres。
 - **忘记密码**：没有邮箱找回，只能在服务器上手动重置（密码从终端读，不回显、不进 shell history）：
