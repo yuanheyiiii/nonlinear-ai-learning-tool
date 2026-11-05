@@ -3,10 +3,4 @@ services:
     build: ./nonlinear
     ports:
       - "3000:3000"
-    volumes:
-      # 账号与存档都在这个卷里，备份就是打包它
-      - nonlinear-data:/data
     restart: unless-stopped
-
-volumes:
-  nonlinear-data:

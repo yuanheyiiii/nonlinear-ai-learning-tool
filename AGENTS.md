@@ -42,14 +42,13 @@
 
 ```bash
 cd nonlinear
-npm test               # 覆盖校验 + 49 条端到端测试（约 60 秒）
+npm test               # 覆盖校验 + 44 条端到端测试（约 60 秒）
 npm run test:features   # 只校验功能清单与测试标签是否一一对应
 npm run test:only      # 只跑端到端测试
 npm run test:headed    # 带浏览器界面
 npm run test:ui        # Playwright 调试面板
 npm run build          # 生产构建
 npm run lint           # ESLint
-npm run reset-password -- <用户名>  # 本地重置密码（服务器上手动跑）
 ```
 
 ## 测试写法约定
@@ -66,8 +65,8 @@ npm run reset-password -- <用户名>  # 本地重置密码（服务器上手动
 - `page.js` 目前是单文件；拆分时保持行为不变并让现有测试原样通过。
 - 密钥只存浏览器 localStorage（`deepseek_api_key`），不得写入构建产物、日志或仓库。
 - 存档键 `nonlinear-outline-v1`；新增持久化字段要同时处理读取时的缺省与校验，避免旧存档把页面弄白。
-- 未登录走 localStorage；登录后 localStorage 只当缓存，服务端 SQLite（`DATABASE_PATH`）是权威。改存档字段时，`app/page.js` 的 `applySavedState` 与 `lib` 侧校验要一起看。
-- 账号只隔离大纲与对话；模型 Key 永远不进服务端存档、不进日志。
+- 纯本地单机：存档只写 localStorage，没有账号、没有服务端存档、没有数据库。改存档字段时，只需要保证 `applySavedState` 对旧数据做缺省与校验，别让旧存档把页面弄白。
+- 不引入登录、会话、云端同步这类需要服务器状态的功能——要多人共用，另开分支或从 git 历史取回旧实现。
 
 ## 提交前检查
 
