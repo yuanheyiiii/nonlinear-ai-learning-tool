@@ -69,6 +69,12 @@ DATABASE_PATH=./data/app.db PORT=3000 npx next start
   ```
   重置会清掉该账号的所有登录会话，已登录的设备需要重新登录。部署在别处时用 `DATABASE_PATH=/data/app.db npm run reset-password -- <用户名>` 指向真实的库。
 
+  Docker 部署可以直接进容器跑（镜像里带了脚本，需重新 `docker compose up -d --build` 才生效）：
+  ```bash
+  docker compose exec nonlinear node scripts/reset-password.mjs --list
+  docker compose exec nonlinear node scripts/reset-password.mjs <用户名>
+  ```
+
 ### 参考：Threadscape-share
 
 ```bash
