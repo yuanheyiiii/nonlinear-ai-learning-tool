@@ -1528,7 +1528,7 @@ test('知识图谱：跨分支关系画成虚线并在详情里列出', { tag: [
   await expect(page.locator('[data-testid="graph-relation"][data-type="相关"]')).toHaveCount(1)
 
   // 关系线是虚线，和层级实线区分开
-  const relationLines = page.locator('[data-testid="graph-relation"] path')
+  const relationLines = page.getByTestId('graph-relation-line')
   await expect(relationLines).toHaveCount(2)
   await expect(relationLines.first()).toHaveAttribute('stroke-dasharray', '5 4')
 
@@ -1549,4 +1549,145 @@ test('知识图谱：跨分支关系画成虚线并在详情里列出', { tag: [
   expect(svg.match(/class="relation"/g)).toHaveLength(2)
   expect(svg).toContain('stroke-dasharray="5 4"')
   expect(svg).toContain('前置')
+})
+
+test('知识图谱：拖动节点后连线跟着走，刷新后位置还在', { tag: ['@F-45'] }, async ({ page }) => {
+  await seed(page)
+
+  const payload = {
+    root: {
+      label: '贝叶斯优化',
+      note: '全局优化方法。',
+      children: [
+        { label: '高斯过程', note: '代理模型。' },
+        { label: '代理函数', note: '近似目标函数。' },
+        { label: '采集函数', note: '决定下一个采样点。' },
+      ],
+    },
+  }
+  await mockChat(page, [JSON.stringify(payload)])
+  await page.goto('/')
+  await page.getByTestId('generate-graph').click()
+
+  const node = page.locator('[data-testid="graph-node"][data-label="高斯过程"]')
+  await expect(node).toBeVisible()
+  const edgePaths = () => page.locator('[data-testid="graph-edge"]').evaluateAll(els => els.map(el => el.getAttribute('d')).join('|'))
+  const edgesBefore = await edgePaths()
+  const before = await node.boundingBox()
+
+  await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(before.x + before.width / 2 + 70, before.y + before.height / 2 + 45, { steps: 10 })
+  await page.mouse.up()
+
+  // 节点真的挪了，指向它的父子连线也跟着重画
+  await expect.poll(async () => Math.round((await node.boundingBox()).y - before.y)).toBeGreaterThan(20)
+  expect(await edgePaths()).not.toBe(edgesBefore)
+
+  // 拖完松手不能被当成一次点击
+  await expect(page.getByTestId('graph-detail')).toHaveCount(0)
+  // 紧接着的正常点击仍然有效，不会因为刚拖过就被吞掉
+  await node.click()
+  await expect(page.getByTestId('graph-detail')).toContainText('高斯过程')
+  await node.click()
+
+  const moved = await node.boundingBox()
+  // 等防抖把存档写进 localStorage
+  await page.waitForTimeout(500)
+  await page.reload()
+  await page.getByTestId('graph-open').click()
+
+  const restored = await page.locator('[data-testid="graph-node"][data-label="高斯过程"]').boundingBox()
+  expect(Math.abs(restored.y - moved.y)).toBeLessThanOrEqual(2)
+  expect(Math.abs(restored.x - moved.x)).toBeLessThanOrEqual(2)
+})
+
+test('知识图谱：拖动虚线调整弯曲，刷新后仍保持', { tag: ['@F-46'] }, async ({ page }) => {
+  await seed(page)
+
+  const payload = {
+    root: {
+      label: '贝叶斯优化',
+      note: '全局优化方法。',
+      children: [
+        { label: '高斯过程', note: '代理模型。' },
+        { label: '代理函数', note: '近似目标函数。' },
+        { label: '采集函数', note: '决定下一个采样点。' },
+      ],
+    },
+    relations: [
+      { from: '高斯过程', to: '采集函数', type: '相关', note: '共同决定采样策略。' },
+      { from: '代理函数', to: '采集函数', type: '前置', note: '先有代理函数才能算采集值。' },
+    ],
+  }
+  await mockChat(page, [JSON.stringify(payload)])
+  await page.goto('/')
+  await page.getByTestId('generate-graph').click()
+
+  const relation = page.getByTestId('graph-relation').first()
+  const line = relation.getByTestId('graph-relation-line')
+  const before = await line.getAttribute('d')
+  const startBefore = before.slice(0, before.indexOf('C'))
+
+  // 从线中点的类型标签按住往下拖
+  const label = await relation.locator('text').boundingBox()
+  await page.mouse.move(label.x + label.width / 2, label.y + label.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(label.x + label.width / 2 + 30, label.y + label.height / 2 + 60, { steps: 10 })
+  await page.mouse.up()
+
+  const after = await line.getAttribute('d')
+  expect(after).not.toBe(before)
+  // 只是把线拉弯，两端仍然连在原节点上
+  expect(after.slice(0, after.indexOf('C'))).toBe(startBefore)
+
+  // 等防抖写盘，刷新后形状一致
+  await page.waitForTimeout(500)
+  await page.reload()
+  await page.getByTestId('graph-open').click()
+  await expect(page.getByTestId('graph-relation')).toHaveCount(2)
+  expect(await page.getByTestId('graph-relation-line').first().getAttribute('d')).toBe(after)
+})
+
+test('知识图谱：图谱内容和拖动结果写进存档，刷新后可直接打开', { tag: ['@F-47'] }, async ({ page }) => {
+  await seed(page)
+
+  const payload = {
+    root: {
+      label: '贝叶斯优化',
+      note: '全局优化方法。',
+      children: [
+        { label: '高斯过程', note: '代理模型。' },
+        { label: '代理函数', note: '近似目标函数。' },
+        { label: '采集函数', note: '决定下一个采样点。' },
+        { label: '新分支', note: '占位词，应该飘在外面。' },
+      ],
+    },
+    relations: [{ from: '高斯过程', to: '采集函数', type: '相关', note: '共同决定采样策略。' }],
+  }
+  await mockChat(page, [JSON.stringify(payload)])
+  await page.goto('/')
+  await page.getByTestId('generate-graph').click()
+  await expect(page.getByTestId('graph-node')).toHaveCount(4)
+  await page.getByTestId('graph-close').click()
+
+  await page.waitForTimeout(500)
+  await page.reload()
+
+  // 刷新后不用再调模型，点一下就能看到上次的图
+  await page.getByTestId('graph-open').click()
+  await expect(page.getByTestId('graph-node')).toHaveCount(4)
+  await expect(page.getByTestId('graph-relation')).toHaveCount(1)
+  await expect(page.getByTestId('graph-floater')).toHaveCount(1)
+  await expect(page.getByTestId('graph-floater')).toHaveAttribute('data-label', '新分支')
+
+  // 损坏的图谱字段不应该拖垮大纲
+  await page.evaluate(() => {
+    const raw = JSON.parse(localStorage.getItem('nonlinear-outline-v1'))
+    raw.graph = { tree: '坏了', floaters: 3, relations: 'x' }
+    localStorage.setItem('nonlinear-outline-v1', JSON.stringify(raw))
+  })
+  await page.reload()
+  await expect(page.getByTestId('graph-open')).toHaveCount(0)
+  await expect(page.locator('[data-testid="outline-node"]').first()).toBeVisible()
 })

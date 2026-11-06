@@ -576,6 +576,11 @@ const FLOAT_GAP_X = 12
 const FLOAT_ROW_GAP = 12
 const FLOAT_BAND_GAP = 22
 
+// 拖动画布：右侧和底部留一点空白，节点拖过去不会被视图边界切掉
+const DRAG_ROOM_X = 96
+const DRAG_ROOM_Y = 72
+const EMPTY_OBJECT = {}
+
 const PLACEHOLDER_LABEL = /^(?:新分支|新节点|新概念|新主题|新词条|新名词|未命名|未分类|未归类|其他|其它|待定|待补充|补充|暂无|无|none|n\/a|na|[-—–…]+)(?:\s*\d{1,2})?(?:\s*[（(][^）)]{0,12}[）)])?$/i
 
 function isPlaceholderLabel(label) {
@@ -801,8 +806,8 @@ function cubicPointAt(p0, p1, p2, p3, t) {
   }
 }
 
-/** 跨分支关系：不同列的节点走 S 形，同列节点从右边缘绕出去；spread 让同一列的多条关系层层错开 */
-function relationPath(a, b, spread = 0) {
+/** 跨分支关系：不同列的节点走 S 形，同列节点从右边缘绕出去；spread 让同一列的多条关系层层错开，curve 是手动拖出来的弯曲量 */
+function relationPath(a, b, spread = 0, curve = null) {
   let p0, p1, p2, p3
   if (b.x >= a.x + a.w) {
     p0 = { x: a.x + a.w, y: a.cy }
@@ -826,6 +831,11 @@ function relationPath(a, b, spread = 0) {
     p1 = { x: p0.x + reach, y: p0.y + 14 }
     p2 = { x: p3.x + reach, y: p3.y - 14 }
   }
+  // 拖动时整段控制点同向平移：两端仍钉在节点上，中间被拉弯
+  if (curve && (curve.dx || curve.dy)) {
+    p1 = { x: p1.x + curve.dx, y: p1.y + curve.dy }
+    p2 = { x: p2.x + curve.dx, y: p2.y + curve.dy }
+  }
   return {
     d: `M ${p0.x} ${p0.y} C ${p1.x} ${p1.y}, ${p2.x} ${p2.y}, ${p3.x} ${p3.y}`,
     mid: cubicPointAt(p0, p1, p2, p3, 0.5),
@@ -835,30 +845,42 @@ function relationPath(a, b, spread = 0) {
 }
 
 /** 关系线伸出画布右边的距离，用来给 viewBox 补白 */
-function relationOverflow(layout, relations) {
+function relationOverflow(layout, relations, curves = {}) {
   let maxX = 0
   relations.forEach((rel, index) => {
     const from = layout.byId.get(rel.fromId)
     const to = layout.byId.get(rel.toId)
     if (!from || !to) return
-    maxX = Math.max(maxX, relationPath(from, to, index * 18).maxX)
+    maxX = Math.max(maxX, relationPath(from, to, index * 18, curves[rel.id]).maxX)
   })
   return Math.max(0, Math.ceil(maxX + 18 - layout.width))
 }
 
-/** 导出：把同一份布局渲染成独立 SVG 文件 */
-function buildGraphSvg(root, floaters = [], relations = []) {
+/** 导出：把同一份布局（含手动拖动过的位置与弯曲）渲染成独立 SVG 文件 */
+function buildGraphSvg(root, floaters = [], relations = [], view = {}) {
   const layout = layoutTree(root, floaters)
   if (!layout) return null
+  const offsets = view.nodeOffsets || {}
+  const curves = view.relationCurves || {}
+  const items = layout.items.map(item => {
+    const off = offsets[item.id]
+    return off ? { ...item, x: item.x + off.dx, cy: item.cy + off.dy } : item
+  })
+  const byId = new Map(items.map(item => [item.id, item]))
   const edges = []
   const links = []
   const boxes = []
-  const width = layout.width + relationOverflow(layout, relations)
+  let width = layout.width + relationOverflow({ ...layout, items, byId }, relations, curves)
+  let height = layout.height
+  for (const item of items) {
+    width = Math.max(width, item.x + item.w + 24)
+    height = Math.max(height, item.cy + item.h / 2 + 24)
+  }
   relations.forEach((rel, index) => {
-    const from = layout.byId.get(rel.fromId)
-    const to = layout.byId.get(rel.toId)
+    const from = byId.get(rel.fromId)
+    const to = byId.get(rel.toId)
     if (!from || !to) return
-    const geo = relationPath(from, to, index * 18)
+    const geo = relationPath(from, to, index * 18, curves[rel.id])
     links.push(
       `<g class="relation" data-type="${escapeXml(rel.type)}" data-from="${escapeXml(from.label)}" data-to="${escapeXml(to.label)}">` +
         `<path d="${geo.d}" fill="none" stroke="${rel.color}" stroke-width="1.4" stroke-dasharray="5 4" opacity="0.85"/>` +
@@ -867,8 +889,8 @@ function buildGraphSvg(root, floaters = [], relations = []) {
       `</g>`
     )
   })
-  for (const item of layout.items) {
-    const parent = item.parentId ? layout.byId.get(item.parentId) : null
+  for (const item of items) {
+    const parent = item.parentId ? byId.get(item.parentId) : null
     if (parent) {
       edges.push(`<path d="${treeEdgePath(parent, item)}" fill="none" stroke="#94a3b8" stroke-width="1.8"/>`)
     }
@@ -887,8 +909,10 @@ function buildGraphSvg(root, floaters = [], relations = []) {
     `</g>`
   )
   const title = root.label || '知识图谱'
+  width = Math.ceil(width)
+  height = Math.ceil(height)
   const svg = [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${layout.height}" viewBox="0 0 ${width} ${layout.height}" font-family="${SVG_FONT}">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="${SVG_FONT}">`,
     `<title>${escapeXml(title)}</title>`,
     `<rect width="100%" height="100%" fill="#ffffff"/>`,
     ...edges,
@@ -897,7 +921,94 @@ function buildGraphSvg(root, floaters = [], relations = []) {
     ...floats,
     `</svg>`,
   ].join('\n')
-  return { svg, title, width, height: layout.height }
+  return { svg, title, width, height }
+}
+
+/* ============================================================
+   从本地存档恢复图谱：只认结构完整的字段，坏数据按「没有图谱」处理
+   ============================================================ */
+
+const GRAPH_VIEW_LIMIT = 3000
+
+function normalizeOffsetMap(raw) {
+  const out = {}
+  if (!raw || typeof raw !== 'object') return out
+  for (const [id, value] of Object.entries(raw)) {
+    if (!id || !value || typeof value !== 'object') continue
+    const dx = Number(value.dx)
+    const dy = Number(value.dy)
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) continue
+    out[id] = {
+      dx: Math.max(-GRAPH_VIEW_LIMIT, Math.min(GRAPH_VIEW_LIMIT, dx)),
+      dy: Math.max(-GRAPH_VIEW_LIMIT, Math.min(GRAPH_VIEW_LIMIT, dy)),
+    }
+  }
+  return out
+}
+
+function normalizeGraphView(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {}
+  return {
+    nodeOffsets: normalizeOffsetMap(source.nodeOffsets),
+    relationCurves: normalizeOffsetMap(source.relationCurves),
+  }
+}
+
+function restoreGraphTree(raw, depth = 0) {
+  if (!raw || typeof raw !== 'object' || depth > TREE_MAX_DEPTH) return null
+  const label = typeof raw.label === 'string' ? raw.label.trim().slice(0, 40) : ''
+  if (!label) return null
+  const children = []
+  for (const child of Array.isArray(raw.children) ? raw.children : []) {
+    if (children.length >= 16) break
+    const node = restoreGraphTree(child, depth + 1)
+    if (node) children.push(node)
+  }
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id.slice(0, 24) : `saved-${depth}-${label}`,
+    label,
+    note: typeof raw.note === 'string' ? raw.note.slice(0, 150) : '',
+    children,
+  }
+}
+
+function restoreGraph(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const tree = restoreGraphTree(raw.tree)
+  if (!tree) return null
+  const layout = layoutTree(tree)
+  if (!layout) return null
+  const floaters = (Array.isArray(raw.floaters) ? raw.floaters : [])
+    .filter(item => item && typeof item.label === 'string' && item.label.trim())
+    .slice(0, FLOAT_LIMIT)
+    .map((item, index) => ({
+      id: typeof item.id === 'string' && item.id ? item.id : `saved-float-${index}`,
+      label: item.label.trim().slice(0, 40),
+      note: typeof item.note === 'string' ? item.note.slice(0, 150) : '',
+    }))
+  const relations = (Array.isArray(raw.relations) ? raw.relations : [])
+    .filter(item => item && typeof item.fromId === 'string' && typeof item.toId === 'string')
+    .slice(0, RELATION_LIMIT)
+    .map((item, index) => {
+      const type = relationTypeOf(item.type)
+      return {
+        id: typeof item.id === 'string' && item.id ? item.id : `saved-rel-${index}`,
+        fromId: item.fromId,
+        toId: item.toId,
+        type: type.key,
+        color: type.color,
+        note: typeof item.note === 'string' ? item.note.slice(0, 150) : '',
+      }
+    })
+    .filter(rel => layout.byId.has(rel.fromId) && layout.byId.has(rel.toId))
+  return {
+    tree,
+    floaters,
+    relations,
+    count: layout.items.length,
+    levels: layout.levels,
+    view: normalizeGraphView(raw.view),
+  }
 }
 
 /* ============================================================
@@ -1123,18 +1234,101 @@ function parseGraphPayload(raw, termIndex = null) {
   return { tree: capped.tree, floaters: split.floaters, count: capped.count, levels: layout.levels, relations }
 }
 
-/** 知识图谱画布：固定层级布局，悬停高亮整条路径，点节点看解释 */
-function KnowledgeGraph({ tree, floaters = [], relations = [] }) {
+/** 知识图谱画布：固定层级布局，节点和关系线都可以拖动，悬停高亮整条路径，点节点看解释 */
+function KnowledgeGraph({ tree, floaters = [], relations = [], view, onViewChange }) {
   const layout = useMemo(() => layoutTree(tree), [tree])
   const [hoverId, setHoverId] = useState(null)
   const [selectedId, setSelectedId] = useState(null)
+  const [nodeOffsets, setNodeOffsets] = useState(() => view?.nodeOffsets || {})
+  const [relationCurves, setRelationCurves] = useState(() => view?.relationCurves || {})
+  const [drag, setDrag] = useState(null)
+  const svgRef = useRef(null)
+  const dragRef = useRef(null)
+  const lastDragId = useRef(null)
+  // 只在拖动这类事件里读写 ref；重新生成图谱时父组件用新的 key 重挂组件，
+  // 两个 state 会按新的 view 重新初始化，不需要 effect 同步
+  const nodeOffsetsRef = useRef(nodeOffsets)
+  const relationCurvesRef = useRef(relationCurves)
+
+  const positioned = useMemo(() => {
+    if (!layout) return null
+    const items = layout.items.map(item => {
+      const off = nodeOffsets[item.id]
+      return off ? { ...item, x: item.x + off.dx, cy: item.cy + off.dy } : item
+    })
+    return { items, byId: new Map(items.map(item => [item.id, item])) }
+  }, [layout, nodeOffsets])
 
   const liveRelations = useMemo(
     () => (layout ? relations.filter(rel => layout.byId.has(rel.fromId) && layout.byId.has(rel.toId)) : []),
     [layout, relations]
   )
-  // 关系标签落在图右侧，画布要跟着变宽，不然会被裁掉
-  const padRight = useMemo(() => (layout ? relationOverflow(layout, liveRelations) : 0), [layout, liveRelations])
+  // 关系标签落在图右侧，画布要跟着变宽，不然会被裁掉；
+  // 拖动某一根线时先不把它的弯曲计入，避免画布边拖边缩放
+  const draggingRelationId = drag?.kind === 'relation' ? drag.id : null
+  const padRight = useMemo(
+    () => (layout ? relationOverflow(layout, liveRelations, draggingRelationId ? EMPTY_OBJECT : relationCurves) : 0),
+    [layout, liveRelations, relationCurves, draggingRelationId]
+  )
+
+  function pointerScale() {
+    const el = svgRef.current
+    if (!el) return 1
+    const rect = el.getBoundingClientRect()
+    if (!rect.width || !rect.height) return 1
+    const canvasWidth = layout.width + padRight + DRAG_ROOM_X
+    const canvasHeight = layout.height + DRAG_ROOM_Y
+    return Math.min(rect.width / canvasWidth, rect.height / canvasHeight) || 1
+  }
+
+  function beginDrag(e, kind, id) {
+    if (typeof e.button === 'number' && e.button !== 0) return
+    e.stopPropagation()
+    const base = kind === 'node' ? nodeOffsetsRef.current[id] : relationCurvesRef.current[id]
+    dragRef.current = {
+      kind,
+      id,
+      scale: pointerScale(),
+      startX: e.clientX,
+      startY: e.clientY,
+      base: base || { dx: 0, dy: 0 },
+      moved: false,
+    }
+    lastDragId.current = null
+    setDrag({ kind, id })
+    if (kind === 'node') setHoverId(null)
+    try { e.currentTarget.setPointerCapture?.(e.pointerId) } catch {}
+  }
+
+  function handlePointerMove(e) {
+    const current = dragRef.current
+    if (!current) return
+    const dx = (e.clientX - current.startX) / current.scale
+    const dy = (e.clientY - current.startY) / current.scale
+    if (!current.moved && Math.hypot(dx, dy) > 2.5) current.moved = true
+    if (!current.moved) return
+    if (current.kind === 'node') {
+      const next = { ...nodeOffsetsRef.current, [current.id]: { dx: current.base.dx + dx, dy: current.base.dy + dy } }
+      nodeOffsetsRef.current = next
+      setNodeOffsets(next)
+    } else {
+      const next = { ...relationCurvesRef.current, [current.id]: { dx: current.base.dx + dx, dy: current.base.dy + dy } }
+      relationCurvesRef.current = next
+      setRelationCurves(next)
+    }
+  }
+
+  function handlePointerUp() {
+    const current = dragRef.current
+    if (!current) return
+    dragRef.current = null
+    setDrag(null)
+    if (!current.moved) return
+    // 紧跟着的那次 click 属于拖动收尾，不算点击；下一次 pointerdown 会清掉这个标记，
+    // 所以不会连累之后的真实点击
+    lastDragId.current = current.id
+    onViewChange?.({ nodeOffsets: nodeOffsetsRef.current, relationCurves: relationCurvesRef.current })
+  }
 
   const childrenOf = useMemo(() => {
     const map = new Map()
@@ -1174,9 +1368,10 @@ function KnowledgeGraph({ tree, floaters = [], relations = [] }) {
     return map
   }, [layout, floaters])
 
-  if (!layout) return null
+  if (!layout || !positioned) return null
   const selected = selectedId ? allById.get(selectedId) : null
-  const canvasWidth = layout.width + padRight
+  const canvasWidth = layout.width + padRight + DRAG_ROOM_X
+  const canvasHeight = layout.height + DRAG_ROOM_Y
   const selectedRelations = selected
     ? liveRelations.filter(rel => rel.fromId === selected.id || rel.toId === selected.id)
     : []
@@ -1185,13 +1380,17 @@ function KnowledgeGraph({ tree, floaters = [], relations = [] }) {
     <div>
       <div style={{ border: '1px solid #e5e7eb', borderRadius: '10px', backgroundColor: '#fcfdff', overflow: 'auto', maxHeight: '58vh' }}>
         <svg
+          ref={svgRef}
           data-testid="graph-canvas"
-          viewBox={`0 0 ${canvasWidth} ${layout.height}`}
+          viewBox={`0 0 ${canvasWidth} ${canvasHeight}`}
           preserveAspectRatio="xMidYMid meet"
-          style={{ display: 'block', width: '100%', maxWidth: `${canvasWidth}px`, height: 'auto', maxHeight: '58vh', margin: '0 auto', userSelect: 'none' }}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          style={{ display: 'block', width: '100%', maxWidth: `${canvasWidth}px`, height: 'auto', maxHeight: '58vh', margin: '0 auto', userSelect: 'none', touchAction: 'none' }}
         >
-          {layout.items.map(item => {
-            const parent = item.parentId ? layout.byId.get(item.parentId) : null
+          {positioned.items.map(item => {
+            const parent = item.parentId ? positioned.byId.get(item.parentId) : null
             if (!parent) return null
             const onPath = active ? active.has(item.id) && active.has(parent.id) : false
             return (
@@ -1210,11 +1409,12 @@ function KnowledgeGraph({ tree, floaters = [], relations = [] }) {
           })}
 
           {liveRelations.map((rel, index) => {
-            const from = layout.byId.get(rel.fromId)
-            const to = layout.byId.get(rel.toId)
+            const from = positioned.byId.get(rel.fromId)
+            const to = positioned.byId.get(rel.toId)
             if (!from || !to) return null
-            const geo = relationPath(from, to, index * 18)
+            const geo = relationPath(from, to, index * 18, relationCurves[rel.id])
             const dim = selected ? selected.id !== rel.fromId && selected.id !== rel.toId : false
+            const isDragging = drag?.kind === 'relation' && drag.id === rel.id
             return (
               <g
                 key={rel.id}
@@ -1222,18 +1422,24 @@ function KnowledgeGraph({ tree, floaters = [], relations = [] }) {
                 data-from={from.label}
                 data-to={to.label}
                 data-type={rel.type}
+                data-dragging={isDragging ? 'true' : 'false'}
                 opacity={dim ? 0.12 : 1}
+                style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
+                onPointerDown={e => beginDrag(e, 'relation', rel.id)}
               >
                 <title>{`${rel.type}：${from.label} → ${to.label}${rel.note ? `（${rel.note}）` : ''}`}</title>
                 <path
+                  data-testid="graph-relation-line"
                   d={geo.d}
                   fill="none"
                   stroke={rel.color}
-                  strokeWidth={selected && !dim ? 2 : 1.4}
+                  strokeWidth={isDragging ? 2.6 : selected && !dim ? 2 : 1.4}
                   strokeDasharray="5 4"
                   opacity="0.85"
                 />
-                <g transform={`translate(${geo.mid.x}, ${geo.mid.y})`}>
+                {/* 透明加粗的命中层：细虚线不好按住，拖它就能把线拉弯 */}
+                <path data-testid="graph-relation-hit" d={geo.d} fill="none" stroke="transparent" strokeWidth={16} style={{ pointerEvents: 'stroke' }} />
+                <g transform={`translate(${geo.mid.x}, ${geo.mid.y})`} style={{ pointerEvents: 'all' }}>
                   <rect x={-17} y={-9} width={34} height={18} rx={9} fill="#ffffff" stroke={rel.color} strokeWidth="1" opacity="0.95" />
                   <text textAnchor="middle" dominantBaseline="central" fontSize="11" fill={rel.color}>{rel.type}</text>
                 </g>
@@ -1241,10 +1447,12 @@ function KnowledgeGraph({ tree, floaters = [], relations = [] }) {
             )
           })}
 
-          {layout.items.map(item => {
+          {positioned.items.map(item => {
             const style = SVG_NODE_STYLES[Math.min(item.depth, SVG_NODE_STYLES.length - 1)]
             const faded = active ? !active.has(item.id) : false
             const isSelected = selectedId === item.id
+            const isDragging = drag?.kind === 'node' && drag.id === item.id
+            const offset = nodeOffsets[item.id]
             return (
               <g
                 key={item.id}
@@ -1252,11 +1460,17 @@ function KnowledgeGraph({ tree, floaters = [], relations = [] }) {
                 data-label={item.label}
                 data-depth={item.depth}
                 data-parent={item.parentId || ''}
+                data-offset-x={offset ? Math.round(offset.dx) : 0}
+                data-offset-y={offset ? Math.round(offset.dy) : 0}
                 opacity={faded ? 0.24 : 1}
-                style={{ cursor: 'pointer' }}
-                onPointerEnter={() => setHoverId(item.id)}
+                style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
+                onPointerDown={e => beginDrag(e, 'node', item.id)}
+                onPointerEnter={() => { if (!drag) setHoverId(item.id) }}
                 onPointerLeave={() => setHoverId(prev => (prev === item.id ? null : prev))}
-                onClick={() => setSelectedId(prev => (prev === item.id ? null : item.id))}
+                onClick={() => {
+                  if (lastDragId.current === item.id) { lastDragId.current = null; return }
+                  setSelectedId(prev => (prev === item.id ? null : item.id))
+                }}
               >
                 <rect
                   x={item.x}
@@ -1343,7 +1557,7 @@ function KnowledgeGraph({ tree, floaters = [], relations = [] }) {
         </div>
       ) : (
         <div style={{ marginTop: '8px', fontSize: '11px', color: '#9ca3af' }}>
-          悬停节点会高亮它所在的整条层级路径；点节点看解释。
+          拖动节点摆位置，按住虚线拖动可以把它拉弯；点节点看解释。
           {liveRelations.length > 0 && '彩色虚线是额外的概念关系，点节点看关系说明。'}
           {floaters.length > 0 && '虚线框里的词没有归入层级，模型没想好放哪，先让它们飘在外面。'}
         </div>
@@ -1486,7 +1700,9 @@ export default function Home() {
   // ===== 右键菜单 / 查重弹窗 / 知识图谱 =====
   const [contextMenu, setContextMenu] = useState(null)
   const [dupDialog, setDupDialog] = useState(null)
-  const [graph, setGraph] = useState({ open: false, text: '', loading: false, error: '', tree: null, floaters: [], count: 0, levels: 0, received: 0 })
+  const [graph, setGraph] = useState({ open: false, text: '', loading: false, error: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0, view: { nodeOffsets: {}, relationCurves: {} } })
+  // 重新生成图谱时换 key，让画布丢掉上一张图的拖动坐标
+  const [graphViewKey, setGraphViewKey] = useState(0)
 
   // ===== 持久化 =====
   // 纯本地：大纲、对话、界面状态都写在 localStorage，不经过任何服务端。
@@ -1540,6 +1756,10 @@ function applySavedState(saved) {
         ? saved.collapsedIds.filter(id => typeof id === 'string' && findNodeById(nodes, id))
         : []
     )
+
+    // 上次的图谱：结构和拖动结果都还原，坏数据就当没有，别把页面弄白
+    const restoredGraph = restoreGraph(saved.graph)
+    if (restoredGraph) setGraph(g => ({ ...g, ...restoredGraph }))
     return true
   }
 
@@ -1548,6 +1768,9 @@ function applySavedState(saved) {
       version: STORAGE_VERSION,
       outline, openTabs, panes, activePaneId, splitRatio, highlights,
       outlineWidth, outlineCollapsed, collapsedIds, welcome,
+      graph: graph.tree
+        ? { tree: graph.tree, floaters: graph.floaters, relations: graph.relations, view: graph.view }
+        : null,
     }
   }
 
@@ -1572,7 +1795,7 @@ function applySavedState(saved) {
     return () => clearTimeout(timer)
     // snapshot 读取的是本次渲染的值，不需要进依赖
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hydrated, outline, openTabs, panes, activePaneId, splitRatio, highlights, outlineWidth, outlineCollapsed, collapsedIds, welcome])
+  }, [hydrated, outline, openTabs, panes, activePaneId, splitRatio, highlights, outlineWidth, outlineCollapsed, collapsedIds, welcome, graph])
 
   const menuRef = useRef(null)
   const tabsBarRef = useRef(null)
@@ -2127,7 +2350,8 @@ function applySavedState(saved) {
     if (terms.length === 0) return
     const termIndex = buildTermIndex(terms)
 
-    setGraph(g => ({ open: true, text: '', loading: true, error: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0 }))
+    setGraphViewKey(k => k + 1)
+    setGraph(g => ({ open: true, text: '', loading: true, error: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0, view: { nodeOffsets: {}, relationCurves: {} } }))
 
     const messages = [
       { role: 'system', content: '你是学科知识框架构建器。只输出严格 JSON，不要代码块，不要任何解释文字。' },
@@ -2159,7 +2383,7 @@ function applySavedState(saved) {
       }, llmConfig)
       const parsed = parseGraphPayload(acc, termIndex)
       if (parsed) {
-        setGraph(g => ({ ...g, loading: false, tree: parsed.tree, floaters: parsed.floaters, relations: parsed.relations, count: parsed.count, levels: parsed.levels }))
+        setGraph(g => ({ ...g, loading: false, tree: parsed.tree, floaters: parsed.floaters, relations: parsed.relations, count: parsed.count, levels: parsed.levels, view: { nodeOffsets: {}, relationCurves: {} } }))
       } else {
         // 模型没按结构返回：降级成文本，至少别让用户看到一坨 JSON 或空白
         setGraph(g => ({ ...g, loading: false }))
@@ -2169,9 +2393,14 @@ function applySavedState(saved) {
     }
   }
 
+  // 拖动结束才提交一次，拖动过程中由图谱组件自己维护临时坐标
+  function commitGraphView(view) {
+    setGraph(g => ({ ...g, view }))
+  }
+
   function exportGraphSvg() {
     if (!graph.tree) return
-    const result = buildGraphSvg(graph.tree, graph.floaters, graph.relations)
+    const result = buildGraphSvg(graph.tree, graph.floaters, graph.relations, graph.view)
     if (!result) return
     const stamp = new Date().toISOString().slice(0, 10)
     const safeTitle = result.title.replace(/[\\/:*?"<>|\n\r]+/g, ' ').trim().slice(0, 40) || '知识图谱'
@@ -2430,6 +2659,12 @@ function applySavedState(saved) {
             onMouseEnter={e => e.target.style.backgroundColor = '#6d28d9'} onMouseLeave={e => e.target.style.backgroundColor = '#7c3aed'}>
             🕸️ 生成知识图谱
           </button>
+          {graph.tree && (
+            <button data-testid="graph-open" onClick={() => setGraph(g => ({ ...g, open: true }))}
+              style={{ width: '100%', marginTop: '8px', padding: '8px 14px', backgroundColor: 'white', color: '#6d28d9', border: '1px solid #ddd6fe', borderRadius: '8px', fontSize: '13px', cursor: 'pointer' }}>
+              打开上次的图谱（{graph.count} 个节点）
+            </button>
+          )}
         </div>
         </>
         )}
@@ -2705,7 +2940,7 @@ function applySavedState(saved) {
                 </div>
               )}
               {graph.error && <div style={{ color: '#dc2626', fontSize: '13px' }}>❌ {graph.error}</div>}
-              {graph.tree && <KnowledgeGraph tree={graph.tree} floaters={graph.floaters} relations={graph.relations} />}
+              {graph.tree && <KnowledgeGraph key={graphViewKey} tree={graph.tree} floaters={graph.floaters} relations={graph.relations} view={graph.view} onViewChange={commitGraphView} />}
               {!graph.loading && !graph.error && !graph.tree && graph.text && (
                 <div>
                   <div data-testid="graph-fallback" style={{ padding: '10px 12px', backgroundColor: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', borderRadius: '8px', fontSize: '12px', marginBottom: '14px', lineHeight: 1.7 }}>
