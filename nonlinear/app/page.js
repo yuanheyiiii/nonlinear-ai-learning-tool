@@ -972,6 +972,21 @@ function restoreGraphTree(raw, depth = 0) {
   }
 }
 
+/** 大纲签名：只看有名字的节点（id + 名字，按树的顺序），空白节点不算变化 */
+function outlineGraphSignature(nodes) {
+  const parts = []
+  const walk = list => {
+    for (const node of Array.isArray(list) ? list : []) {
+      if (!node) continue
+      const name = typeof node.name === 'string' ? node.name.trim() : ''
+      if (name) parts.push(`${node.id}:${name}`)
+      if (Array.isArray(node.children)) walk(node.children)
+    }
+  }
+  walk(nodes)
+  return parts.join('|')
+}
+
 function restoreGraph(raw) {
   if (!raw || typeof raw !== 'object') return null
   const tree = restoreGraphTree(raw.tree)
@@ -1008,6 +1023,7 @@ function restoreGraph(raw) {
     count: layout.items.length,
     levels: layout.levels,
     view: normalizeGraphView(raw.view),
+    signature: typeof raw.signature === 'string' ? raw.signature.slice(0, 4000) : '',
   }
 }
 
@@ -1700,7 +1716,7 @@ export default function Home() {
   // ===== 右键菜单 / 查重弹窗 / 知识图谱 =====
   const [contextMenu, setContextMenu] = useState(null)
   const [dupDialog, setDupDialog] = useState(null)
-  const [graph, setGraph] = useState({ open: false, text: '', loading: false, error: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0, view: { nodeOffsets: {}, relationCurves: {} } })
+  const [graph, setGraph] = useState({ open: false, text: '', loading: false, error: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0, view: { nodeOffsets: {}, relationCurves: {} }, signature: '', notice: '' })
   // 重新生成图谱时换 key，让画布丢掉上一张图的拖动坐标
   const [graphViewKey, setGraphViewKey] = useState(0)
 
@@ -1769,7 +1785,7 @@ function applySavedState(saved) {
       outline, openTabs, panes, activePaneId, splitRatio, highlights,
       outlineWidth, outlineCollapsed, collapsedIds, welcome,
       graph: graph.tree
-        ? { tree: graph.tree, floaters: graph.floaters, relations: graph.relations, view: graph.view }
+        ? { tree: graph.tree, floaters: graph.floaters, relations: graph.relations, view: graph.view, signature: graph.signature }
         : null,
     }
   }
@@ -2344,14 +2360,20 @@ function applySavedState(saved) {
   }
 
   // ===== 🕸️ 生成知识图谱：让模型吐结构化 nodes/edges，前端画成关系图 =====
-  async function generateGraph() {
+  async function generateGraph(force = false) {
     if (!apiKey) { setShowSettings(true); return }
     const terms = Array.from(collectAllNames(outline)).filter(Boolean)
     if (terms.length === 0) return
+    const signature = outlineGraphSignature(outline)
+    // 大纲没变就直接打开上次的图，省一次模型调用
+    if (!force && graph.tree && graph.signature === signature) {
+      setGraph(g => ({ ...g, open: true, error: '', notice: '大纲没有变化，沿用上次生成的图谱；新增或改过节点后才会重新生成。' }))
+      return
+    }
     const termIndex = buildTermIndex(terms)
 
     setGraphViewKey(k => k + 1)
-    setGraph(g => ({ open: true, text: '', loading: true, error: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0, view: { nodeOffsets: {}, relationCurves: {} } }))
+    setGraph(g => ({ open: true, text: '', loading: true, error: '', notice: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0, view: { nodeOffsets: {}, relationCurves: {} }, signature: '' }))
 
     const messages = [
       { role: 'system', content: '你是学科知识框架构建器。只输出严格 JSON，不要代码块，不要任何解释文字。' },
@@ -2383,7 +2405,7 @@ function applySavedState(saved) {
       }, llmConfig)
       const parsed = parseGraphPayload(acc, termIndex)
       if (parsed) {
-        setGraph(g => ({ ...g, loading: false, tree: parsed.tree, floaters: parsed.floaters, relations: parsed.relations, count: parsed.count, levels: parsed.levels, view: { nodeOffsets: {}, relationCurves: {} } }))
+        setGraph(g => ({ ...g, loading: false, tree: parsed.tree, floaters: parsed.floaters, relations: parsed.relations, count: parsed.count, levels: parsed.levels, view: { nodeOffsets: {}, relationCurves: {} }, signature }))
       } else {
         // 模型没按结构返回：降级成文本，至少别让用户看到一坨 JSON 或空白
         setGraph(g => ({ ...g, loading: false }))
@@ -2655,7 +2677,7 @@ function applySavedState(saved) {
           }}>
             {apiKey || llmConfig.provider === 'ollama' ? '✅ API 已配置' : '⚙️ 设置 API Key'}
           </button>
-          <button data-testid="generate-graph" onClick={generateGraph} style={{ width: '100%', padding: '10px 16px', backgroundColor: '#7c3aed', color: 'white', border: 'none', borderRadius: '8px', fontSize: '14px', fontWeight: '500', cursor: 'pointer' }}
+          <button data-testid="generate-graph" onClick={() => generateGraph()} style={{ width: '100%', padding: '10px 16px', backgroundColor: '#7c3aed', color: 'white', border: 'none', borderRadius: '8px', fontSize: '14px', fontWeight: '500', cursor: 'pointer' }}
             onMouseEnter={e => e.target.style.backgroundColor = '#6d28d9'} onMouseLeave={e => e.target.style.backgroundColor = '#7c3aed'}>
             🕸️ 生成知识图谱
           </button>
@@ -2924,7 +2946,7 @@ function applySavedState(saved) {
                       style={{ border: '1px solid #e5e7eb', background: 'white', color: '#4b5563', fontSize: '12px', padding: '4px 10px', borderRadius: '6px', cursor: 'pointer' }}>
                       导出 SVG
                     </button>
-                    <button data-testid="graph-relayout" onClick={generateGraph}
+                    <button data-testid="graph-relayout" onClick={() => generateGraph(true)}
                       style={{ border: '1px solid #e5e7eb', background: 'white', color: '#4b5563', fontSize: '12px', padding: '4px 10px', borderRadius: '6px', cursor: 'pointer' }}>
                       重新生成
                     </button>
@@ -2934,6 +2956,11 @@ function applySavedState(saved) {
               </div>
             </div>
             <div style={{ padding: '16px 20px 20px', overflowY: 'auto', flex: 1 }}>
+              {graph.notice && !graph.loading && (
+                <div data-testid="graph-notice" style={{ marginBottom: '10px', padding: '8px 12px', borderRadius: '8px', background: '#f5f3ff', color: '#6d28d9', fontSize: '12px' }}>
+                  {graph.notice}
+                </div>
+              )}
               {graph.loading && (
                 <div style={{ color: '#6b7280', fontSize: '13px', padding: '24px 0' }}>
                   ⏳ 正在梳理学科层级…{graph.received ? `已接收 ${graph.received} 字` : ''}

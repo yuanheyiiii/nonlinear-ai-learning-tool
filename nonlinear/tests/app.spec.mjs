@@ -1691,3 +1691,58 @@ test('知识图谱：图谱内容和拖动结果写进存档，刷新后可直�
   await expect(page.getByTestId('graph-open')).toHaveCount(0)
   await expect(page.locator('[data-testid="outline-node"]').first()).toBeVisible()
 })
+
+test('知识图谱：大纲没变化时沿用上次图谱，不再请求模型', { tag: ['@F-48'] }, async ({ page }) => {
+  await seed(page)
+
+  const payload = {
+    root: {
+      label: '贝叶斯优化',
+      note: '全局优化方法。',
+      children: [
+        { label: '高斯过程', note: '代理模型。' },
+        { label: '代理函数', note: '近似目标函数。' },
+        { label: '采集函数', note: '决定下一个采样点。' },
+      ],
+    },
+    relations: [{ from: '高斯过程', to: '采集函数', type: '相关', note: '共同决定采样策略。' }],
+  }
+  let calls = 0
+  await page.route('**/api/chat', async route => {
+    calls += 1
+    await route.fulfill({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: `data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(payload) } }] })}\n\ndata: [DONE]\n\n`,
+    })
+  })
+
+  await page.goto('/')
+  await page.getByTestId('generate-graph').click()
+  await expect(page.getByTestId('graph-node')).toHaveCount(4)
+  expect(calls).toBe(1)
+
+  // 大纲没动：第二次点只是把上次的图打开，不再请求模型
+  await page.getByTestId('graph-close').click()
+  await page.getByTestId('generate-graph').click()
+  await expect(page.getByTestId('graph-node')).toHaveCount(4)
+  await expect(page.getByTestId('graph-notice')).toContainText('沿用上次')
+  expect(calls).toBe(1)
+
+  // 重新生成按钮仍然强制重跑
+  await page.getByTestId('graph-relayout').click()
+  await expect.poll(() => calls).toBe(2)
+  await expect(page.getByTestId('graph-node')).toHaveCount(4)
+  await expect(page.getByTestId('graph-notice')).toHaveCount(0)
+
+  // 大纲里真的多了一个有名字的节点，才值得再花一次 token
+  await page.waitForTimeout(500)
+  await page.evaluate(() => {
+    const raw = JSON.parse(localStorage.getItem('nonlinear-outline-v1'))
+    raw.outline[0].children.push({ id: 'n9', name: '汤普森采样', children: [], messages: [] })
+    localStorage.setItem('nonlinear-outline-v1', JSON.stringify(raw))
+  })
+  await page.reload()
+  await page.getByTestId('generate-graph').click()
+  await expect.poll(() => calls).toBe(3)
+})
