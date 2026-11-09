@@ -1592,14 +1592,17 @@ test('知识图谱：拖动节点后连线跟着走，刷新后位置还在', { 
   await node.click()
 
   const moved = await node.boundingBox()
+  const movedCanvas = await page.getByTestId('graph-canvas').boundingBox()
   // 等防抖把存档写进 localStorage
   await page.waitForTimeout(500)
   await page.reload()
-  await page.getByTestId('graph-open').click()
+  await page.getByTestId('generate-graph').click()
 
+  // 复用上次的图会多一条提示条，比较节点相对画布的位置而不是绝对屏幕坐标
   const restored = await page.locator('[data-testid="graph-node"][data-label="高斯过程"]').boundingBox()
-  expect(Math.abs(restored.y - moved.y)).toBeLessThanOrEqual(2)
-  expect(Math.abs(restored.x - moved.x)).toBeLessThanOrEqual(2)
+  const restoredCanvas = await page.getByTestId('graph-canvas').boundingBox()
+  expect(Math.abs((restored.y - restoredCanvas.y) - (moved.y - movedCanvas.y))).toBeLessThanOrEqual(2)
+  expect(Math.abs((restored.x - restoredCanvas.x) - (moved.x - movedCanvas.x))).toBeLessThanOrEqual(2)
 })
 
 test('知识图谱：拖动虚线调整弯曲，刷新后仍保持', { tag: ['@F-46'] }, async ({ page }) => {
@@ -1644,7 +1647,7 @@ test('知识图谱：拖动虚线调整弯曲，刷新后仍保持', { tag: ['@F
   // 等防抖写盘，刷新后形状一致
   await page.waitForTimeout(500)
   await page.reload()
-  await page.getByTestId('graph-open').click()
+  await page.getByTestId('generate-graph').click()
   await expect(page.getByTestId('graph-relation')).toHaveCount(2)
   expect(await page.getByTestId('graph-relation-line').first().getAttribute('d')).toBe(after)
 })
@@ -1675,7 +1678,7 @@ test('知识图谱：图谱内容和拖动结果写进存档，刷新后可直�
   await page.reload()
 
   // 刷新后不用再调模型，点一下就能看到上次的图
-  await page.getByTestId('graph-open').click()
+  await page.getByTestId('generate-graph').click()
   await expect(page.getByTestId('graph-node')).toHaveCount(4)
   await expect(page.getByTestId('graph-relation')).toHaveCount(1)
   await expect(page.getByTestId('graph-floater')).toHaveCount(1)
@@ -1688,7 +1691,9 @@ test('知识图谱：图谱内容和拖动结果写进存档，刷新后可直�
     localStorage.setItem('nonlinear-outline-v1', JSON.stringify(raw))
   })
   await page.reload()
-  await expect(page.getByTestId('graph-open')).toHaveCount(0)
+  // 损坏的图谱按「没有图谱」处理：按钮回到生成态，大纲照常可用
+  await expect(page.getByTestId('graph-hint')).toContainText('按大纲里的概念生成')
+  await expect(page.getByTestId('graph-node')).toHaveCount(0)
   await expect(page.locator('[data-testid="outline-node"]').first()).toBeVisible()
 })
 
@@ -1819,7 +1824,7 @@ test('知识图谱：折叠节点后隐藏子树，刷新后保持', { tag: ['@F
   await expect(page.getByTestId('graph-node')).toHaveCount(4)
   await page.waitForTimeout(500)
   await page.reload()
-  await page.getByTestId('graph-open').click()
+  await page.getByTestId('generate-graph').click()
   await expect(page.getByTestId('graph-node')).toHaveCount(4)
   await expect(page.locator('[data-testid="graph-collapse"][data-node="高斯过程"]')).toHaveAttribute('data-collapsed', 'true')
 

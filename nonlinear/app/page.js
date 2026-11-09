@@ -2847,14 +2847,13 @@ function applySavedState(saved) {
           </button>
           <button data-testid="generate-graph" onClick={() => generateGraph()} style={{ width: '100%', padding: '10px 16px', backgroundColor: '#7c3aed', color: 'white', border: 'none', borderRadius: '8px', fontSize: '14px', fontWeight: '500', cursor: 'pointer' }}
             onMouseEnter={e => e.target.style.backgroundColor = '#6d28d9'} onMouseLeave={e => e.target.style.backgroundColor = '#7c3aed'}>
-            🕸️ 生成知识图谱
+            生成知识图谱
           </button>
-          {graph.tree && (
-            <button data-testid="graph-open" onClick={() => setGraph(g => ({ ...g, open: true }))}
-              style={{ width: '100%', marginTop: '8px', padding: '8px 14px', backgroundColor: 'white', color: '#6d28d9', border: '1px solid #ddd6fe', borderRadius: '8px', fontSize: '13px', cursor: 'pointer' }}>
-              打开上次的图谱（{graph.count} 个节点）
-            </button>
-          )}
+          <div data-testid="graph-hint" style={{ fontSize: '11px', color: '#6b7280', lineHeight: 1.6, textAlign: 'center' }}>
+            {graph.tree
+              ? `没变就直接打开上次的图（${graph.count} 个节点）`
+              : '按大纲里的概念生成层级框架'}
+          </div>
         </div>
         </>
         )}
@@ -3462,7 +3461,7 @@ function PromptLibrary({ prompts, onChange, onClose, nodeName }) {
                 <input data-testid="prompt-title-input" value={p.title} maxLength={PROMPT_TITLE_MAX}
                   onChange={e => update(p.id, { title: e.target.value })}
                   placeholder="按钮标题"
-                  style={{ width: '140px', border: '1px solid #d1d5db', borderRadius: '6px', padding: '5px 8px', fontSize: '12px', outline: 'none', color: '#1f2937' }} />
+                  style={{ width: '140px', border: '1px solid #d1d5db', borderRadius: '6px', padding: '5px 8px', fontSize: '12px', outline: 'none', backgroundColor: '#ffffff', color: '#1f2937', WebkitTextFillColor: '#1f2937', caretColor: '#1f2937' }} />
                 <span style={{ fontSize: '11px', color: '#9ca3af' }}>{p.title.trim().length}/{PROMPT_TITLE_MAX}</span>
                 <span style={{ flex: 1 }} />
                 <button type="button" data-testid="prompt-move-up" disabled={idx === 0} onClick={() => move(p.id, -1)}
@@ -3478,7 +3477,7 @@ function PromptLibrary({ prompts, onChange, onClose, nodeName }) {
                 ref={el => { taRefs.current[p.id] = el }}
                 onChange={e => update(p.id, { template: e.target.value })}
                 placeholder="例如：{{节点}}是什么？"
-                style={{ width: '100%', boxSizing: 'border-box', border: '1px solid #d1d5db', borderRadius: '6px', padding: '7px 9px', fontSize: '12px', lineHeight: 1.6, outline: 'none', resize: 'vertical', color: '#1f2937', fontFamily: 'inherit' }} />
+                style={{ width: '100%', boxSizing: 'border-box', border: '1px solid #d1d5db', borderRadius: '6px', padding: '7px 9px', fontSize: '12px', lineHeight: 1.6, outline: 'none', resize: 'vertical', backgroundColor: '#ffffff', color: '#1f2937', WebkitTextFillColor: '#1f2937', caretColor: '#1f2937', fontFamily: 'inherit' }} />
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px' }}>
                 <button type="button" data-testid="prompt-insert-node" onClick={() => insertToken(p.id)}
