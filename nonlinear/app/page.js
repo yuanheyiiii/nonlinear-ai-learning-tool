@@ -678,6 +678,23 @@ function keepOutlineTerms(root, index) {
   return { id: 'root', label: '知识框架', note: '', children: top }
 }
 
+/** 数一棵子树里有多少个后代，折叠标记上的 +N 用它 */
+function countTreeNodes(node) {
+  let total = 0
+  for (const child of node.children || []) total += 1 + countTreeNodes(child)
+  return total
+}
+
+/** 折叠某节点时把它整棵子树摘掉，只留 hidden 计数给折叠标记用 */
+function pruneTree(node, collapsed) {
+  if (!node) return null
+  const children = node.children || []
+  if (collapsed.has(node.id)) {
+    return { ...node, children: [], hidden: countTreeNodes(node) }
+  }
+  return { ...node, children: children.map(child => pruneTree(child, collapsed)).filter(Boolean) }
+}
+
 /**
  * 横向层级布局：根在左，逐层向右。
  * 先按层量出最大宽度对齐列，再自底向上算每棵子树的高度，父节点垂直居中于子树。
@@ -699,6 +716,7 @@ function layoutTree(root, floaters = []) {
       fontSize,
       w: Math.min(232, Math.max(72, Math.round(textWidth(node.label, fontSize)) + 32)),
       h: depth === 0 ? 44 : 34,
+      hidden: node.hidden || 0,
       children: [],
     }
     items.push(item)
@@ -858,7 +876,10 @@ function relationOverflow(layout, relations, curves = {}) {
 
 /** 导出：把同一份布局（含手动拖动过的位置与弯曲）渲染成独立 SVG 文件 */
 function buildGraphSvg(root, floaters = [], relations = [], view = {}) {
-  const layout = layoutTree(root, floaters)
+  const collapsed = new Set(Array.isArray(view.collapsed) ? view.collapsed : [])
+  const visibleRoot = collapsed.size ? pruneTree(root, collapsed) : root
+  if (!visibleRoot) return null
+  const layout = layoutTree(visibleRoot, floaters)
   if (!layout) return null
   const offsets = view.nodeOffsets || {}
   const curves = view.relationCurves || {}
@@ -902,6 +923,17 @@ function buildGraphSvg(root, floaters = [], relations = [], view = {}) {
       `</g>`
     )
   }
+  const marks = []
+  for (const item of items) {
+    if (!item.children.length && !item.hidden) continue
+    const isCollapsed = collapsed.has(item.id)
+    const bx = item.x + item.w + 10
+    const by = item.cy - item.h / 2 + 2
+    marks.push(
+      `<g class="collapse"><circle cx="${bx}" cy="${by}" r="9" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>` +
+        `<text x="${bx}" y="${by}" text-anchor="middle" dominant-baseline="central" font-size="${isCollapsed ? 8 : 12}" fill="#7c3aed">${isCollapsed ? `+${item.hidden}` : '-'}</text></g>`
+    )
+  }
   const floats = (layout.floatItems || []).map(item =>
     `<g class="floater" data-float="true" data-name="${escapeXml(item.label)}">` +
       `<rect x="${item.x}" y="${item.cy - item.h / 2}" width="${item.w}" height="${item.h}" rx="${item.h / 2}" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2" stroke-dasharray="4 3"/>` +
@@ -918,6 +950,7 @@ function buildGraphSvg(root, floaters = [], relations = [], view = {}) {
     ...edges,
     ...links,
     ...boxes,
+    ...marks,
     ...floats,
     `</svg>`,
   ].join('\n')
@@ -951,6 +984,9 @@ function normalizeGraphView(raw) {
   return {
     nodeOffsets: normalizeOffsetMap(source.nodeOffsets),
     relationCurves: normalizeOffsetMap(source.relationCurves),
+    collapsed: Array.isArray(source.collapsed)
+      ? source.collapsed.filter(id => typeof id === 'string' && id).slice(0, TREE_MAX_NODES)
+      : [],
   }
 }
 
@@ -1252,9 +1288,13 @@ function parseGraphPayload(raw, termIndex = null) {
 
 /** 知识图谱画布：固定层级布局，节点和关系线都可以拖动，悬停高亮整条路径，点节点看解释 */
 function KnowledgeGraph({ tree, floaters = [], relations = [], view, onViewChange }) {
-  const layout = useMemo(() => layoutTree(tree), [tree])
   const [hoverId, setHoverId] = useState(null)
   const [selectedId, setSelectedId] = useState(null)
+  const [collapsed, setCollapsed] = useState(() => new Set(view?.collapsed || []))
+  const collapsedRef = useRef(collapsed)
+  // 折叠只是把子树摘掉再重新布局，几何仍然走同一套 layoutTree
+  const visibleTree = useMemo(() => (tree ? pruneTree(tree, collapsed) : null), [tree, collapsed])
+  const layout = useMemo(() => (visibleTree ? layoutTree(visibleTree) : null), [visibleTree])
   const [nodeOffsets, setNodeOffsets] = useState(() => view?.nodeOffsets || {})
   const [relationCurves, setRelationCurves] = useState(() => view?.relationCurves || {})
   const [drag, setDrag] = useState(null)
@@ -1334,6 +1374,25 @@ function KnowledgeGraph({ tree, floaters = [], relations = [], view, onViewChang
     }
   }
 
+  function commitView(overrides) {
+    onViewChange?.({
+      nodeOffsets: overrides?.nodeOffsets ?? nodeOffsetsRef.current,
+      relationCurves: overrides?.relationCurves ?? relationCurvesRef.current,
+      collapsed: overrides?.collapsed ?? [...collapsedRef.current],
+    })
+  }
+
+  function toggleCollapse(id) {
+    const next = new Set(collapsedRef.current)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    collapsedRef.current = next
+    setCollapsed(next)
+    setSelectedId(null)
+    setHoverId(null)
+    commitView({ collapsed: [...next] })
+  }
+
   function handlePointerUp() {
     const current = dragRef.current
     if (!current) return
@@ -1343,7 +1402,7 @@ function KnowledgeGraph({ tree, floaters = [], relations = [], view, onViewChang
     // 紧跟着的那次 click 属于拖动收尾，不算点击；下一次 pointerdown 会清掉这个标记，
     // 所以不会连累之后的真实点击
     lastDragId.current = current.id
-    onViewChange?.({ nodeOffsets: nodeOffsetsRef.current, relationCurves: relationCurvesRef.current })
+    commitView()
   }
 
   const childrenOf = useMemo(() => {
@@ -1513,6 +1572,38 @@ function KnowledgeGraph({ tree, floaters = [], relations = [], view, onViewChang
               </g>
             )
           })}
+
+          {positioned.items.map(item => {
+            if (!item.children.length && !item.hidden) return null
+            const isCollapsed = collapsed.has(item.id)
+            const bx = item.x + item.w + 10
+            const by = item.cy - item.h / 2 + 2
+            return (
+              <g
+                key={`collapse-${item.id}`}
+                data-testid="graph-collapse"
+                data-node={item.label}
+                data-collapsed={isCollapsed ? 'true' : 'false'}
+                style={{ cursor: 'pointer' }}
+                onPointerDown={e => e.stopPropagation()}
+                onClick={e => { e.stopPropagation(); toggleCollapse(item.id) }}
+              >
+                <title>{isCollapsed ? `展开 ${item.hidden} 个子节点` : '收起这棵子树'}</title>
+                <circle cx={bx} cy={by} r={9} fill="#ffffff" stroke="#c4b5fd" strokeWidth="1.2" />
+                <text
+                  x={bx}
+                  y={by}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  fontSize={isCollapsed ? 8 : 12}
+                  fill="#7c3aed"
+                  style={{ pointerEvents: 'none' }}
+                >
+                  {isCollapsed ? `+${item.hidden}` : '−'}
+                </text>
+              </g>
+            )
+          })}
         </svg>
       </div>
 
@@ -1573,7 +1664,7 @@ function KnowledgeGraph({ tree, floaters = [], relations = [], view, onViewChang
         </div>
       ) : (
         <div style={{ marginTop: '8px', fontSize: '11px', color: '#9ca3af' }}>
-          拖动节点摆位置，按住虚线拖动可以把它拉弯；点节点看解释。
+          拖动节点摆位置，按住虚线拖动可以把它拉弯，点节点右上角的小圆收起子树；点节点看解释。
           {liveRelations.length > 0 && '彩色虚线是额外的概念关系，点节点看关系说明。'}
           {floaters.length > 0 && '虚线框里的词没有归入层级，模型没想好放哪，先让它们飘在外面。'}
         </div>
@@ -1716,7 +1807,7 @@ export default function Home() {
   // ===== 右键菜单 / 查重弹窗 / 知识图谱 =====
   const [contextMenu, setContextMenu] = useState(null)
   const [dupDialog, setDupDialog] = useState(null)
-  const [graph, setGraph] = useState({ open: false, text: '', loading: false, error: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0, view: { nodeOffsets: {}, relationCurves: {} }, signature: '', notice: '' })
+  const [graph, setGraph] = useState({ open: false, text: '', loading: false, error: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0, view: { nodeOffsets: {}, relationCurves: {}, collapsed: [] }, signature: '', notice: '' })
   // 重新生成图谱时换 key，让画布丢掉上一张图的拖动坐标
   const [graphViewKey, setGraphViewKey] = useState(0)
 
@@ -2373,7 +2464,7 @@ function applySavedState(saved) {
     const termIndex = buildTermIndex(terms)
 
     setGraphViewKey(k => k + 1)
-    setGraph(g => ({ open: true, text: '', loading: true, error: '', notice: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0, view: { nodeOffsets: {}, relationCurves: {} }, signature: '' }))
+    setGraph(g => ({ open: true, text: '', loading: true, error: '', notice: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0, view: { nodeOffsets: {}, relationCurves: {}, collapsed: [] }, signature: '' }))
 
     const messages = [
       { role: 'system', content: '你是学科知识框架构建器。只输出严格 JSON，不要代码块，不要任何解释文字。' },
@@ -2405,7 +2496,7 @@ function applySavedState(saved) {
       }, llmConfig)
       const parsed = parseGraphPayload(acc, termIndex)
       if (parsed) {
-        setGraph(g => ({ ...g, loading: false, tree: parsed.tree, floaters: parsed.floaters, relations: parsed.relations, count: parsed.count, levels: parsed.levels, view: { nodeOffsets: {}, relationCurves: {} }, signature }))
+        setGraph(g => ({ ...g, loading: false, tree: parsed.tree, floaters: parsed.floaters, relations: parsed.relations, count: parsed.count, levels: parsed.levels, view: { nodeOffsets: {}, relationCurves: {}, collapsed: [] }, signature }))
       } else {
         // 模型没按结构返回：降级成文本，至少别让用户看到一坨 JSON 或空白
         setGraph(g => ({ ...g, loading: false }))

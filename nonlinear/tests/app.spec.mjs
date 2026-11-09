@@ -1746,3 +1746,91 @@ test('知识图谱：大纲没变化时沿用上次图谱，不再请求模型',
   await page.getByTestId('generate-graph').click()
   await expect.poll(() => calls).toBe(3)
 })
+
+test('知识图谱：折叠节点后隐藏子树，刷新后保持', { tag: ['@F-49'] }, async ({ page }) => {
+  await seed(page, {
+    state: graphState([
+      {
+        id: 'r1',
+        name: '贝叶斯优化',
+        children: [
+          {
+            id: 'c1',
+            name: '高斯过程',
+            children: [
+              { id: 'c11', name: '核函数', children: [] },
+              { id: 'c12', name: '超参数优化', children: [] },
+            ],
+          },
+          { id: 'c2', name: '代理函数', children: [] },
+          { id: 'c3', name: '采集函数', children: [] },
+        ],
+      },
+    ]),
+  })
+
+  const payload = {
+    root: {
+      label: '贝叶斯优化',
+      note: '全局优化方法。',
+      children: [
+        {
+          label: '高斯过程',
+          note: '代理模型。',
+          children: [
+            { label: '核函数', note: '度量相似度。' },
+            { label: '超参数优化', note: '调核函数参数。' },
+          ],
+        },
+        { label: '代理函数', note: '近似目标函数。' },
+        { label: '采集函数', note: '决定下一个采样点。' },
+      ],
+    },
+    relations: [
+      { from: '核函数', to: '采集函数', type: '相关', note: '都影响采样位置。' },
+      { from: '代理函数', to: '采集函数', type: '前置', note: '先有代理函数才能算采集值。' },
+    ],
+  }
+  await mockChat(page, [JSON.stringify(payload)])
+  await page.goto('/')
+  await page.getByTestId('generate-graph').click()
+
+  // 根 + 高斯过程 + 核函数 + 超参数优化 + 代理函数 + 采集函数
+  await expect(page.getByTestId('graph-node')).toHaveCount(6)
+  await expect(page.getByTestId('graph-relation')).toHaveCount(2)
+  await expect(page.getByTestId('graph-collapse')).toHaveCount(2)
+
+  // 收起「高斯过程」：两个子节点和指向它们的关系线一起隐藏
+  const collapse = page.locator('[data-testid="graph-collapse"][data-node="高斯过程"]')
+  await collapse.click()
+  await expect(page.getByTestId('graph-node')).toHaveCount(4)
+  await expect(page.getByTestId('graph-relation')).toHaveCount(1)
+  await expect(page.locator('[data-testid="graph-node"][data-label="核函数"]')).toHaveCount(0)
+  await expect(collapse).toHaveAttribute('data-collapsed', 'true')
+  await expect(collapse).toContainText('+2')
+
+  // 再点展开，子树回来
+  await collapse.click()
+  await expect(page.getByTestId('graph-node')).toHaveCount(6)
+  await expect(page.getByTestId('graph-relation')).toHaveCount(2)
+
+  // 折叠后写进存档，刷新并打开上次的图，仍是收起状态
+  await collapse.click()
+  await expect(page.getByTestId('graph-node')).toHaveCount(4)
+  await page.waitForTimeout(500)
+  await page.reload()
+  await page.getByTestId('graph-open').click()
+  await expect(page.getByTestId('graph-node')).toHaveCount(4)
+  await expect(page.locator('[data-testid="graph-collapse"][data-node="高斯过程"]')).toHaveAttribute('data-collapsed', 'true')
+
+  // 导出跟屏幕一致：隐藏的节点不出现在 SVG 里
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('graph-export').click(),
+  ])
+  const svg = fs.readFileSync(await download.path(), 'utf8')
+  expect(svg).toContain('高斯过程')
+  expect(svg).not.toContain('核函数')
+  expect(svg).not.toContain('超参数优化')
+  expect(svg.match(/class="node"/g)).toHaveLength(4)
+})
