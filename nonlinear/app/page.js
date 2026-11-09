@@ -14,6 +14,55 @@ const SIDEBAR_MIN = 200
 const SIDEBAR_MAX = 560
 const SIDEBAR_COLLAPSED = 32
 
+// 快捷提问：提示词库存在本地，所有窗口共用一份；模板里的占位发送时换成当前节点名
+const PROMPT_STORAGE_KEY = 'nonlinear-prompts-v1'
+const PROMPT_NODE_TOKEN = '{{节点}}'
+const PROMPT_TITLE_MAX = 8
+const PROMPT_TEMPLATE_MAX = 300
+const PROMPT_LIMIT = 24
+const DEFAULT_PROMPTS = [
+  { id: 'p-default-what', title: '是什么', template: '{{节点}}是什么？' },
+  { id: 'p-default-why', title: '为什么重要', template: '{{节点}}为什么重要？' },
+  { id: 'p-default-example', title: '举个例子', template: '举个具体例子说明{{节点}}。' },
+  { id: 'p-default-confuse', title: '容易混淆', template: '{{节点}}容易和什么混淆？怎么区分？' },
+]
+
+/** 把模板里的占位换成分在用的节点名；没有节点名就返回空串，调用方据此跳过发送 */
+function renderPrompt(template, nodeName) {
+  const name = (nodeName || '').trim()
+  if (!name) return ''
+  return String(template).split(PROMPT_NODE_TOKEN).join(name).split('{{name}}').join(name)
+}
+
+/** 预览用：把模板切成普通文字与占位积木两段 */
+function promptSegments(template) {
+  const segs = []
+  String(template || '').split(PROMPT_NODE_TOKEN).forEach((part, i) => {
+    if (i > 0) segs.push({ token: true })
+    if (part) segs.push({ text: part })
+  })
+  return segs
+}
+
+/** 读取存档里的提示词库；结构不对就返回 null，交给调用方用默认值兜底 */
+function normalizePrompts(raw) {
+  if (!Array.isArray(raw)) return null
+  const seen = new Set()
+  const list = []
+  for (const item of raw) {
+    if (!item || typeof item.title !== 'string' || typeof item.template !== 'string') continue
+    const title = item.title.trim().slice(0, PROMPT_TITLE_MAX)
+    const template = item.template.slice(0, PROMPT_TEMPLATE_MAX)
+    if (!title || !template.trim()) continue
+    let id = typeof item.id === 'string' && item.id ? item.id : 'p-' + list.length
+    while (seen.has(id)) id = id + '-1'
+    seen.add(id)
+    list.push({ id, title, template })
+    if (list.length >= PROMPT_LIMIT) break
+  }
+  return list
+}
+
 /* ============================================================
    全局样式（Markdown 渲染 + 划词高亮）
    ============================================================ */
@@ -1705,6 +1754,34 @@ export default function Home() {
   const [configInput, setConfigInput] = useState(DEFAULT_LLM_CONFIG)
   const [configError, setConfigError] = useState('')
 
+  // ===== 快捷提问：提示词库 =====
+  const [prompts, setPrompts] = useState(DEFAULT_PROMPTS)
+  const [showPrompts, setShowPrompts] = useState(false)
+
+  useEffect(() => {
+    try {
+      const savedPrompts = normalizePrompts(JSON.parse(localStorage.getItem(PROMPT_STORAGE_KEY) || 'null'))
+      if (savedPrompts) setPrompts(savedPrompts)
+    } catch {}
+    // 其它窗口改了库，这里跟着更新，保证共用同一份
+    function onStorage(e) {
+      if (e.key !== PROMPT_STORAGE_KEY) return
+      try {
+        const next = normalizePrompts(JSON.parse(e.newValue || 'null'))
+        if (next) setPrompts(next)
+      } catch {}
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      try { localStorage.setItem(PROMPT_STORAGE_KEY, JSON.stringify(prompts)) } catch {}
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [prompts])
+
   useEffect(() => {
     // 密钥只保存在用户自己的浏览器 localStorage 中，不进入构建产物
     const saved = localStorage.getItem('deepseek_api_key') || ''
@@ -2843,6 +2920,8 @@ function applySavedState(saved) {
               onPaneDragStart={handlePaneDragStart}
               hasKey={!!apiKey || llmConfig.provider === 'ollama'}
               focusMsgId={focusMsg?.id}
+              prompts={prompts}
+              onOpenPrompts={() => setShowPrompts(true)}
             />
           ))}
 
@@ -2925,6 +3004,15 @@ function applySavedState(saved) {
       )}
 
       {/* API Key 设置弹窗 */}
+      {showPrompts && (
+        <PromptLibrary
+          prompts={prompts}
+          onChange={setPrompts}
+          onClose={() => setShowPrompts(false)}
+          nodeName={plainName(findNodeName(outline, panes.find(p => p.id === activePaneId)?.tabId))}
+        />
+      )}
+
       {showSettings && (
         <div data-testid="settings-modal" onClick={() => (apiKey || llmConfig.provider === 'ollama') && setShowSettings(false)} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 5000 }}>
           <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', borderRadius: '14px', padding: '26px', width: '440px', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
@@ -3159,7 +3247,7 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions }) {
 /* ============================================================
    Pane 组件（每个对话流）
    ============================================================ */
-function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId }) {
+function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, prompts = [], onOpenPrompts }) {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
 
@@ -3167,6 +3255,16 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
     if (!input.trim() || sending) return
     const text = input
     setInput('')
+    setSending(true)
+    await onSend(text)
+    setSending(false)
+  }
+
+  // 快捷短语：替换节点名后直接发出，不占用输入框
+  async function handlePrompt(prompt) {
+    if (sending) return
+    const text = renderPrompt(prompt.template, nodeName)
+    if (!text.trim()) return
     setSending(true)
     await onSend(text)
     setSending(false)
@@ -3235,6 +3333,29 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
       {/* 输入框 */}
       {pane.tabId && (
         <div style={{ borderTop: '1px solid #e5e7eb', padding: '12px', backgroundColor: 'white', flexShrink: 0 }}>
+          <div data-testid="prompt-bar" style={{
+            display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px',
+            overflowX: 'auto', paddingBottom: '2px'
+          }}>
+            {prompts.map(p => (
+              <button key={p.id} type="button" data-testid="prompt-chip" data-prompt-title={p.title}
+                onClick={() => handlePrompt(p)} disabled={sending}
+                title={`发送：${renderPrompt(p.template, nodeName) || p.template}`}
+                style={{
+                  flexShrink: 0, border: '1px solid #e5e7eb', borderRadius: '999px', padding: '4px 10px',
+                  fontSize: '12px', whiteSpace: 'nowrap', lineHeight: 1.5,
+                  backgroundColor: sending ? '#f3f4f6' : '#f9fafb',
+                  color: sending ? '#9ca3af' : '#374151',
+                  cursor: sending ? 'default' : 'pointer'
+                }}>{p.title}</button>
+            ))}
+            <button type="button" data-testid="prompt-manage" onClick={onOpenPrompts} title="编辑提示词库"
+              style={{
+                flexShrink: 0, marginLeft: 'auto', width: '24px', height: '24px', lineHeight: 1,
+                border: '1px dashed #d1d5db', borderRadius: '999px', backgroundColor: 'white',
+                color: '#6b7280', fontSize: '14px', cursor: 'pointer'
+              }}>＋</button>
+          </div>
           <div style={{ display: 'flex', gap: '6px' }}>
             <input type="text" data-testid="chat-input" value={input}
               onChange={e => setInput(e.target.value)}
@@ -3262,6 +3383,132 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
           <span style={{ backgroundColor: '#2563eb', color: 'white', padding: '6px 14px', borderRadius: '8px', fontSize: '13px', fontWeight: '600' }}>⇄ 交换到此处</span>
         </div>
       )}
+    </div>
+  )
+}
+
+/* ============================================================
+   提示词库弹窗：标题 + 模板，模板里插入节点名占位
+   ============================================================ */
+function PromptLibrary({ prompts, onChange, onClose, nodeName }) {
+  const taRefs = useRef({})
+
+  function update(id, patch) {
+    onChange(prompts.map(p => (p.id === id ? { ...p, ...patch } : p)))
+  }
+
+  function move(id, delta) {
+    const idx = prompts.findIndex(p => p.id === id)
+    const next = idx + delta
+    if (idx < 0 || next < 0 || next >= prompts.length) return
+    const list = prompts.slice()
+    const tmp = list[idx]
+    list[idx] = list[next]
+    list[next] = tmp
+    onChange(list)
+  }
+
+  function insertToken(id) {
+    const cur = prompts.find(p => p.id === id)
+    const el = taRefs.current[id]
+    if (!cur) return
+    const focused = el && document.activeElement === el
+    const pos = focused ? el.selectionStart : cur.template.length
+    const end = focused ? el.selectionEnd : pos
+    const next = (cur.template.slice(0, pos) + PROMPT_NODE_TOKEN + cur.template.slice(end)).slice(0, PROMPT_TEMPLATE_MAX)
+    update(id, { template: next })
+    requestAnimationFrame(() => {
+      if (!el) return
+      el.focus()
+      const caret = Math.min(pos + PROMPT_NODE_TOKEN.length, next.length)
+      el.setSelectionRange(caret, caret)
+    })
+  }
+
+  function addPrompt() {
+    if (prompts.length >= PROMPT_LIMIT) return
+    onChange([...prompts, {
+      id: 'p-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+      title: '新提示词',
+      template: PROMPT_NODE_TOKEN
+    }])
+  }
+
+  useEffect(() => {
+    function onKey(e) { if (e.key === 'Escape') onClose() }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  return (
+    <div data-testid="prompt-modal" onClick={onClose} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 5000 }}>
+      <div onClick={e => e.stopPropagation()} style={{
+        backgroundColor: 'white', borderRadius: '14px', padding: '22px', width: '580px', maxWidth: '92vw',
+        maxHeight: '84vh', display: 'flex', flexDirection: 'column', boxShadow: '0 20px 40px rgba(0,0,0,0.25)'
+      }}>
+        <h3 style={{ fontSize: '18px', fontWeight: 'bold', color: '#1f2937', margin: '0 0 6px' }}>提示词库</h3>
+        <p style={{ fontSize: '12px', color: '#6b7280', margin: '0 0 14px', lineHeight: 1.7 }}>
+          改动即时保存。点「插入节点名」把占位积木放进模板，发送时自动换成当前节点名；这一份库在所有窗口和分屏共用。
+        </p>
+
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '10px', paddingRight: '2px' }}>
+          {prompts.length === 0 && (
+            <div style={{ fontSize: '12px', color: '#9ca3af', padding: '18px 0', textAlign: 'center' }}>还没有提示词，点下面的「新增一条」开始编。</div>
+          )}
+          {prompts.map((p, idx) => (
+            <div key={p.id} data-testid="prompt-item" data-prompt-id={p.id}
+              style={{ border: '1px solid #e5e7eb', borderRadius: '10px', padding: '10px 12px', backgroundColor: '#fafafa', flexShrink: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
+                <input data-testid="prompt-title-input" value={p.title} maxLength={PROMPT_TITLE_MAX}
+                  onChange={e => update(p.id, { title: e.target.value })}
+                  placeholder="按钮标题"
+                  style={{ width: '140px', border: '1px solid #d1d5db', borderRadius: '6px', padding: '5px 8px', fontSize: '12px', outline: 'none', color: '#1f2937' }} />
+                <span style={{ fontSize: '11px', color: '#9ca3af' }}>{p.title.trim().length}/{PROMPT_TITLE_MAX}</span>
+                <span style={{ flex: 1 }} />
+                <button type="button" data-testid="prompt-move-up" disabled={idx === 0} onClick={() => move(p.id, -1)}
+                  title="上移" style={{ border: 'none', background: 'transparent', color: idx === 0 ? '#d1d5db' : '#6b7280', cursor: idx === 0 ? 'default' : 'pointer', fontSize: '12px' }}>↑</button>
+                <button type="button" data-testid="prompt-move-down" disabled={idx === prompts.length - 1} onClick={() => move(p.id, 1)}
+                  title="下移" style={{ border: 'none', background: 'transparent', color: idx === prompts.length - 1 ? '#d1d5db' : '#6b7280', cursor: idx === prompts.length - 1 ? 'default' : 'pointer', fontSize: '12px' }}>↓</button>
+                <button type="button" data-testid="prompt-remove" onClick={() => onChange(prompts.filter(x => x.id !== p.id))}
+                  title="删除这条"
+                  style={{ border: 'none', background: 'transparent', color: '#9ca3af', cursor: 'pointer', fontSize: '14px', padding: '0 2px' }}>×</button>
+              </div>
+
+              <textarea data-testid="prompt-template-input" rows={2} value={p.template} maxLength={PROMPT_TEMPLATE_MAX}
+                ref={el => { taRefs.current[p.id] = el }}
+                onChange={e => update(p.id, { template: e.target.value })}
+                placeholder="例如：{{节点}}是什么？"
+                style={{ width: '100%', boxSizing: 'border-box', border: '1px solid #d1d5db', borderRadius: '6px', padding: '7px 9px', fontSize: '12px', lineHeight: 1.6, outline: 'none', resize: 'vertical', color: '#1f2937', fontFamily: 'inherit' }} />
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px' }}>
+                <button type="button" data-testid="prompt-insert-node" onClick={() => insertToken(p.id)}
+                  style={{ border: '1px solid #bfdbfe', backgroundColor: '#eff6ff', color: '#1d4ed8', borderRadius: '6px', padding: '3px 8px', fontSize: '11px', cursor: 'pointer' }}>插入节点名</button>
+                <span style={{ fontSize: '11px', color: '#9ca3af' }}>{p.template.length}/{PROMPT_TEMPLATE_MAX}</span>
+              </div>
+
+              <div data-testid="prompt-preview" style={{ fontSize: '11px', color: '#6b7280', marginTop: '6px', lineHeight: 1.7, wordBreak: 'break-word' }}>
+                预览：
+                {promptSegments(p.template).map((seg, i) => seg.token ? (
+                  <span key={i} style={{ backgroundColor: '#dbeafe', color: '#1d4ed8', borderRadius: '4px', padding: '0 4px', fontWeight: 600 }}>{nodeName || '节点名'}</span>
+                ) : (
+                  <span key={i}>{seg.text}</span>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '14px', flexShrink: 0 }}>
+          <button type="button" data-testid="prompt-add" onClick={addPrompt} disabled={prompts.length >= PROMPT_LIMIT}
+            style={{
+              border: '1px solid #e5e7eb', backgroundColor: 'white', color: prompts.length >= PROMPT_LIMIT ? '#9ca3af' : '#374151',
+              borderRadius: '8px', padding: '7px 12px', fontSize: '12px', cursor: prompts.length >= PROMPT_LIMIT ? 'default' : 'pointer'
+            }}>＋ 新增一条（{prompts.length}/{PROMPT_LIMIT}）</button>
+          <span style={{ flex: 1 }} />
+          <button type="button" data-testid="prompt-close" onClick={onClose}
+            style={{ backgroundColor: '#2563eb', color: 'white', border: 'none', borderRadius: '8px', padding: '7px 18px', fontSize: '13px', fontWeight: '500', cursor: 'pointer' }}>完成</button>
+        </div>
+      </div>
     </div>
   )
 }

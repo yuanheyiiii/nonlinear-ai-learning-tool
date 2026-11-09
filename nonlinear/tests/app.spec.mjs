@@ -1834,3 +1834,80 @@ test('知识图谱：折叠节点后隐藏子树，刷新后保持', { tag: ['@F
   expect(svg).not.toContain('超参数优化')
   expect(svg.match(/class="node"/g)).toHaveLength(4)
 })
+
+test('快捷提问：点短语按钮自动带节点名发送', { tag: ['@F-50'] }, async ({ page }) => {
+  await seed(page, {
+    state: {
+      version: 1,
+      outline: [{ id: 'a', name: '贝叶斯优化', children: [], messages: [] }],
+      openTabs: ['a'],
+      panes: [{ id: 'pane-1', tabId: 'a' }],
+      activePaneId: 'pane-1',
+      splitRatio: 50,
+    },
+  })
+  const requests = await mockChat(page)
+  await page.goto('/')
+
+  // 默认四条短语，顺序固定
+  await expect(page.getByTestId('prompt-chip')).toHaveCount(4)
+  await expect(page.getByTestId('prompt-chip').first()).toHaveText('是什么')
+
+  // 点一下直接发送，不用先在输入框打字
+  await page.locator('[data-testid="prompt-chip"][data-prompt-title="是什么"]').click()
+  await expect(page.getByTestId('msg-user')).toHaveText('贝叶斯优化是什么？')
+  await expect.poll(() => requests.length).toBe(1)
+  const sent = requests[0].messages
+  expect(sent[sent.length - 1]).toEqual({ role: 'user', content: '贝叶斯优化是什么？' })
+  await expect(page.getByTestId('chat-input')).toHaveValue('')
+})
+
+test('提示词库：自定义模板跨窗口复用，发送时替换节点名', { tag: ['@F-51'] }, async ({ page }) => {
+  await seed(page, {
+    state: {
+      version: 1,
+      outline: [{ id: 'a', name: '贝叶斯优化', children: [], messages: [] }],
+      openTabs: ['a'],
+      panes: [{ id: 'pane-1', tabId: 'a' }],
+      activePaneId: 'pane-1',
+      splitRatio: 50,
+    },
+  })
+  const requests = await mockChat(page)
+  await page.goto('/')
+
+  await page.getByTestId('prompt-manage').click()
+  await expect(page.getByTestId('prompt-modal')).toBeVisible()
+
+  // 新增一条，并点「插入节点名」把占位积木放进模板
+  await page.getByTestId('prompt-add').click()
+  const titleInput = page.getByTestId('prompt-title-input').last()
+  const tplInput = page.getByTestId('prompt-template-input').last()
+  await titleInput.fill('三步走')
+  await tplInput.fill('用三步解释')
+  await page.getByTestId('prompt-insert-node').last().click()
+  await expect(tplInput).toHaveValue('用三步解释{{节点}}')
+  await tplInput.fill('用三步解释{{节点}}。')
+
+  // 预览里占位显示成当前节点名
+  await expect(page.getByTestId('prompt-preview').last()).toContainText('用三步解释贝叶斯优化。')
+
+  // 关闭后快捷栏多出这一条，点它发出的文本已替换好节点名
+  await page.getByTestId('prompt-close').click()
+  const chip = page.locator('[data-testid="prompt-chip"][data-prompt-title="三步走"]')
+  await expect(chip).toBeVisible()
+  await chip.click()
+  await expect(page.getByTestId('msg-user')).toHaveText('用三步解释贝叶斯优化。')
+  await expect.poll(() => requests.length).toBe(1)
+
+  // 写进 localStorage：刷新后仍在，同一浏览器的其它窗口共用这份
+  await expect.poll(() => page.evaluate(k => localStorage.getItem(k), 'nonlinear-prompts-v1')).toContain('三步走')
+  await page.reload()
+  await expect(page.locator('[data-testid="prompt-chip"][data-prompt-title="三步走"]')).toBeVisible()
+
+  // 删掉之后不再出现
+  await page.getByTestId('prompt-manage').click()
+  await page.getByTestId('prompt-remove').last().click()
+  await page.getByTestId('prompt-close').click()
+  await expect(page.locator('[data-testid="prompt-chip"][data-prompt-title="三步走"]')).toHaveCount(0)
+})
