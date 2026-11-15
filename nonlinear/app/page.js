@@ -1072,7 +1072,42 @@ function outlineGraphSignature(nodes) {
   return parts.join('|')
 }
 
-function restoreGraph(raw) {
+/** 找到节点，连同从顶层到它的路径一起返回 */
+function findNodeWithPath(nodes, id) {
+  for (const node of Array.isArray(nodes) ? nodes : []) {
+    if (!node) continue
+    if (node.id === id) return { node, path: [node] }
+    if (Array.isArray(node.children) && node.children.length > 0) {
+      const sub = findNodeWithPath(node.children, id)
+      if (sub) return { node: sub.node, path: [node, ...sub.path] }
+    }
+  }
+  return null
+}
+
+/**
+ * 图谱范围：只按当前打开的这一枝生成，别把别的主题混进来。
+ * 当前节点有子节点就取它自己；是叶子就退到所属顶层主题；没打开节点才用整个大纲。
+ */
+function graphScopeFor(outline, activeNodeId) {
+  const all = { key: 'all', nodes: outline, label: '整个大纲', fellBack: false, leafName: '' }
+  if (!activeNodeId) return all
+  const found = findNodeWithPath(outline, activeNodeId)
+  if (!found) return all
+  const { node, path } = found
+  const name = plainName(node.name)
+  if (Array.isArray(node.children) && node.children.length > 0) {
+    return { key: node.id, nodes: [node], label: name || '当前节点', fellBack: false, leafName: '' }
+  }
+  const top = path[0]
+  if (!top || top.id === node.id) {
+    return { key: node.id, nodes: [node], label: name || '当前节点', fellBack: false, leafName: '' }
+  }
+  return { key: top.id, nodes: [top], label: plainName(top.name) || '当前主题', fellBack: true, leafName: name }
+}
+
+/** 校验并还原单份图谱（一个范围一份） */
+function restoreGraphEntry(raw) {
   if (!raw || typeof raw !== 'object') return null
   const tree = restoreGraphTree(raw.tree)
   if (!tree) return null
@@ -1110,6 +1145,28 @@ function restoreGraph(raw) {
     view: normalizeGraphView(raw.view),
     signature: typeof raw.signature === 'string' ? raw.signature.slice(0, 4000) : '',
   }
+}
+
+/** 每个范围各存一份图：当前这份放顶层，其余按范围 key 收在 cache 里 */
+function restoreGraph(raw) {
+  const current = restoreGraphEntry(raw)
+  if (!current) return null
+  const savedScope = typeof raw.scope === 'string' ? raw.scope : ''
+  const scope = savedScope || 'all'
+  // 老存档没有范围概念，签名也没有前缀：按「整个大纲」补上，升级后不用白重跑一次
+  if (!savedScope && current.signature && !current.signature.includes('|')) {
+    current.signature = `all|${current.signature}`
+  }
+  const cache = {}
+  if (raw.cache && typeof raw.cache === 'object') {
+    for (const key of Object.keys(raw.cache).slice(0, 40)) {
+      const entry = restoreGraphEntry(raw.cache[key])
+      if (entry) cache[key] = entry
+    }
+  }
+  // 内存里当前这份也进 cache，复用判断就只有一条路径；写盘时再把重复的那份去掉
+  cache[scope] = current
+  return { ...current, scope, cache }
 }
 
 /* ============================================================
@@ -1884,7 +1941,7 @@ export default function Home() {
   // ===== 右键菜单 / 查重弹窗 / 知识图谱 =====
   const [contextMenu, setContextMenu] = useState(null)
   const [dupDialog, setDupDialog] = useState(null)
-  const [graph, setGraph] = useState({ open: false, text: '', loading: false, error: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0, view: { nodeOffsets: {}, relationCurves: {}, collapsed: [] }, signature: '', notice: '' })
+  const [graph, setGraph] = useState({ open: false, text: '', loading: false, error: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0, view: { nodeOffsets: {}, relationCurves: {}, collapsed: [] }, signature: '', notice: '', scope: 'all', scopeLabel: '', cache: {} })
   // 重新生成图谱时换 key，让画布丢掉上一张图的拖动坐标
   const [graphViewKey, setGraphViewKey] = useState(0)
 
@@ -1953,7 +2010,15 @@ function applySavedState(saved) {
       outline, openTabs, panes, activePaneId, splitRatio, highlights,
       outlineWidth, outlineCollapsed, collapsedIds, welcome,
       graph: graph.tree
-        ? { tree: graph.tree, floaters: graph.floaters, relations: graph.relations, view: graph.view, signature: graph.signature }
+        ? {
+            tree: graph.tree, floaters: graph.floaters, relations: graph.relations,
+            view: graph.view, signature: graph.signature,
+            scope: graph.scope,
+            // 当前范围的那份已经在顶层，cache 里只留别的范围，别让存档翻倍
+            cache: Object.fromEntries(
+              Object.entries(graph.cache || {}).filter(([key]) => key !== graph.scope)
+            ),
+          }
         : null,
     }
   }
@@ -2530,18 +2595,46 @@ function applySavedState(saved) {
   // ===== 🕸️ 生成知识图谱：让模型吐结构化 nodes/edges，前端画成关系图 =====
   async function generateGraph(force = false) {
     if (!apiKey) { setShowSettings(true); return }
-    const terms = Array.from(collectAllNames(outline)).filter(Boolean)
-    if (terms.length === 0) return
-    const signature = outlineGraphSignature(outline)
-    // 大纲没变就直接打开上次的图，省一次模型调用
-    if (!force && graph.tree && graph.signature === signature) {
-      setGraph(g => ({ ...g, open: true, error: '', notice: '大纲没有变化，沿用上次生成的图谱；新增或改过节点后才会重新生成。' }))
+    // 只按当前打开的这一枝生成，别的主题不混进来
+    const scope = graphScopeFor(outline, panes.find(p => p.id === activePaneId)?.tabId)
+    const terms = Array.from(collectAllNames(scope.nodes)).filter(Boolean)
+    // 少于 3 个名词画不出层级（解析层也要求至少 3 个节点），先提示别白花一次 token
+    if (terms.length < 3) {
+      setGraph(g => ({
+        ...g, open: true, error: '',
+        notice: terms.length === 0
+          ? `「${scope.label}」这一枝还没有名词，先在节点里聊几句、把关键概念加进大纲。`
+          : `「${scope.label}」这一枝只有 ${terms.length} 个名词，至少要有 3 个才能画出层级图，先多建几个节点。`
+      }))
+      return
+    }
+    const signature = `${scope.key}|${outlineGraphSignature(scope.nodes)}`
+    const cached = graph.cache && graph.cache[scope.key]
+    // 这一枝没变就直接打开上次的图，省一次模型调用
+    if (!force && cached && cached.signature === signature) {
+      setGraph(g => ({
+        ...g,
+        ...cached,
+        open: true,
+        error: '',
+        scope: scope.key,
+        scopeLabel: scope.label,
+        cache: { ...(g.cache || {}), [scope.key]: cached },
+        notice: scope.fellBack
+          ? `「${scope.leafName}」还没有子概念，按上一层主题「${scope.label}」打开上次的图。`
+          : `「${scope.label}」没有变化，沿用上次的图；改过节点后才会重新生成。`
+      }))
       return
     }
     const termIndex = buildTermIndex(terms)
 
     setGraphViewKey(k => k + 1)
-    setGraph(g => ({ open: true, text: '', loading: true, error: '', notice: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0, view: { nodeOffsets: {}, relationCurves: {}, collapsed: [] }, signature: '' }))
+    setGraph(g => ({
+      ...g, open: true, text: '', loading: true, error: '', notice: '',
+      tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0,
+      view: { nodeOffsets: {}, relationCurves: {}, collapsed: [] },
+      signature: '', scope: scope.key, scopeLabel: scope.label
+    }))
 
     const messages = [
       { role: 'system', content: '你是学科知识框架构建器。只输出严格 JSON，不要代码块，不要任何解释文字。' },
@@ -2573,7 +2666,15 @@ function applySavedState(saved) {
       }, llmConfig)
       const parsed = parseGraphPayload(acc, termIndex)
       if (parsed) {
-        setGraph(g => ({ ...g, loading: false, tree: parsed.tree, floaters: parsed.floaters, relations: parsed.relations, count: parsed.count, levels: parsed.levels, view: { nodeOffsets: {}, relationCurves: {}, collapsed: [] }, signature }))
+        const entry = {
+          tree: parsed.tree, floaters: parsed.floaters, relations: parsed.relations,
+          count: parsed.count, levels: parsed.levels,
+          view: { nodeOffsets: {}, relationCurves: {}, collapsed: [] }, signature
+        }
+        setGraph(g => ({
+          ...g, loading: false, ...entry, scope: scope.key, scopeLabel: scope.label,
+          cache: { ...(g.cache || {}), [scope.key]: entry }
+        }))
       } else {
         // 模型没按结构返回：降级成文本，至少别让用户看到一坨 JSON 或空白
         setGraph(g => ({ ...g, loading: false }))
@@ -2585,7 +2686,14 @@ function applySavedState(saved) {
 
   // 拖动结束才提交一次，拖动过程中由图谱组件自己维护临时坐标
   function commitGraphView(view) {
-    setGraph(g => ({ ...g, view }))
+    // 当前这份要同时更新到它所属的范围，切走再切回来拖动位置才不丢
+    setGraph(g => {
+      const key = g.scope
+      const cache = key && g.cache && g.cache[key]
+        ? { ...g.cache, [key]: { ...g.cache[key], view } }
+        : g.cache
+      return { ...g, view, cache }
+    })
   }
 
   function exportGraphSvg() {
@@ -2678,6 +2786,10 @@ function applySavedState(saved) {
     const pos = offsetY < r.height * 0.25 ? 'before' : offsetY > r.height * 0.75 ? 'after' : 'inside'
     setDragState({ ...dragState, overId: nodeId, position: pos })
   }
+
+  // 图谱范围跟着当前打开的节点走，侧栏按钮下的说明也用这一份
+  const graphScope = graphScopeFor(outline, panes.find(p => p.id === activePaneId)?.tabId)
+  const graphScopeTerms = collectAllNames(graphScope.nodes).size
 
   return (
     <div data-hydrated={hydrated ? 'true' : 'false'} style={{ display: 'flex', height: '100vh', backgroundColor: '#f9fafb' }} onMouseDown={handleMouseDown} onMouseUp={handleMouseUp}>
@@ -2849,10 +2961,12 @@ function applySavedState(saved) {
             onMouseEnter={e => e.target.style.backgroundColor = '#6d28d9'} onMouseLeave={e => e.target.style.backgroundColor = '#7c3aed'}>
             生成知识图谱
           </button>
-          <div data-testid="graph-hint" style={{ fontSize: '11px', color: '#6b7280', lineHeight: 1.6, textAlign: 'center' }}>
-            {graph.tree
-              ? `没变就直接打开上次的图（${graph.count} 个节点）`
-              : '按大纲里的概念生成层级框架'}
+          <div data-testid="graph-hint" data-scope={graphScope.key} data-terms={graphScopeTerms}
+            style={{ fontSize: '11px', color: '#6b7280', lineHeight: 1.6, textAlign: 'center' }}>
+            <div>{`范围：${graphScope.label}（${graphScopeTerms} 个名词）`}</div>
+            <div style={{ color: '#9ca3af' }}>
+              {graph.cache && graph.cache[graphScope.key] ? '没变就直接打开上次的图' : '按这一枝生成层级框架'}
+            </div>
           </div>
         </div>
         </>
@@ -3110,6 +3224,11 @@ function applySavedState(saved) {
             <div style={{ padding: '14px 20px', borderBottom: '1px solid #e5e7eb', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <h3 style={{ fontSize: '16px', fontWeight: 'bold', color: '#1f2937' }}>
                 🕸️ 知识图谱
+                {graph.scopeLabel && (
+                  <span data-testid="graph-scope" style={{ marginLeft: '10px', fontSize: '12px', fontWeight: 400, color: '#7c3aed' }}>
+                    范围：{graph.scopeLabel}
+                  </span>
+                )}
                 {graph.tree && (
                   <span style={{ marginLeft: '10px', fontSize: '12px', fontWeight: 400, color: '#9ca3af' }}>
                     {graph.count} 个节点 · {graph.levels} 层

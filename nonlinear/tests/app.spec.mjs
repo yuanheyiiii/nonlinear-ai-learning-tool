@@ -1692,7 +1692,7 @@ test('知识图谱：图谱内容和拖动结果写进存档，刷新后可直�
   })
   await page.reload()
   // 损坏的图谱按「没有图谱」处理：按钮回到生成态，大纲照常可用
-  await expect(page.getByTestId('graph-hint')).toContainText('按大纲里的概念生成')
+  await expect(page.getByTestId('graph-hint')).toContainText('按这一枝生成')
   await expect(page.getByTestId('graph-node')).toHaveCount(0)
   await expect(page.locator('[data-testid="outline-node"]').first()).toBeVisible()
 })
@@ -1915,4 +1915,100 @@ test('提示词库：自定义模板跨窗口复用，发送时替换节点名',
   await page.getByTestId('prompt-remove').last().click()
   await page.getByTestId('prompt-close').click()
   await expect(page.locator('[data-testid="prompt-chip"][data-prompt-title="三步走"]')).toHaveCount(0)
+})
+
+test('图谱范围：只按当前这一枝生成，别的主题不混进来', { tag: ['@F-52'] }, async ({ page }) => {
+  await seed(page, {
+    state: graphState([
+      {
+        id: 'bayes', name: '贝叶斯优化', messages: [], children: [
+          { id: 'gp', name: '高斯过程', messages: [], children: [] },
+          { id: 'acq', name: '采集函数', messages: [], children: [] },
+        ],
+      },
+      {
+        id: 'nn', name: '神经网络基础', messages: [], children: [
+          { id: 'key', name: 'API Key', messages: [], children: [] },
+          { id: 'bp', name: '反向传播', messages: [], children: [] },
+          { id: 'gd', name: '梯度下降', messages: [], children: [] },
+        ],
+      },
+    ], 'bayes'),
+  })
+
+  // 按请求顺序给不同的图：第一次是贝叶斯优化那一枝，第二次是神经网络那一枝
+  const requests = []
+  await page.route('**/api/chat', async route => {
+    requests.push(route.request().postDataJSON())
+    const payload = requests.length === 1
+      ? {
+          root: {
+            label: '贝叶斯优化', note: '在不确定目标上做全局优化。', children: [
+              { label: '高斯过程', note: '给目标函数建先验。' },
+              { label: '采集函数', note: '决定下一个采样点。' },
+            ],
+          },
+        }
+      : {
+          root: {
+            label: '神经网络基础', note: '用反向传播训练的网络。', children: [
+              { label: 'API Key', note: '访问模型的凭证。' },
+              { label: '反向传播', note: '从误差往回算梯度。' },
+              { label: '梯度下降', note: '沿梯度方向更新参数。' },
+            ],
+          },
+        }
+    await route.fulfill({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: `data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(payload) } }] })}\n\ndata: [DONE]\n\n`,
+    })
+  })
+  await page.goto('/')
+
+  // 范围跟着当前打开的节点走：只有这一枝的 3 个名词
+  const hint = page.getByTestId('graph-hint')
+  await expect(hint).toHaveAttribute('data-scope', 'bayes')
+  await expect(hint).toHaveAttribute('data-terms', '3')
+  await expect(hint).toContainText('范围：贝叶斯优化')
+
+  await page.getByTestId('generate-graph').click()
+  await expect(page.getByTestId('graph-node')).toHaveCount(3)
+  await expect(page.getByTestId('graph-scope')).toContainText('范围：贝叶斯优化')
+
+  // 发给模型的名词只来自这一枝，另一个顶层主题没被带进来
+  const sent = requests[0].messages[requests[0].messages.length - 1].content
+  expect(sent).toContain('高斯过程')
+  expect(sent).not.toContain('API Key')
+  expect(sent).not.toContain('神经网络基础')
+
+  // 切到叶子节点：范围退回所属顶层主题，直接沿用刚才那份图，不再请求模型
+  await page.getByTestId('graph-close').click()
+  await node(page, '高斯过程').click()
+  await expect(hint).toHaveAttribute('data-scope', 'bayes')
+  await page.getByTestId('generate-graph').click()
+  await expect(page.getByTestId('graph-node')).toHaveCount(3)
+  await expect(page.getByTestId('graph-notice')).toContainText('还没有子概念')
+  expect(requests.length).toBe(1)
+
+  // 换一个顶层主题：这个范围没生成过，才真的请求一次模型
+  await page.getByTestId('graph-close').click()
+  await node(page, '神经网络基础').click()
+  await expect(hint).toHaveAttribute('data-scope', 'nn')
+  await expect(hint).toHaveAttribute('data-terms', '4')
+  await page.getByTestId('generate-graph').click()
+  await expect(page.getByTestId('graph-node')).toHaveCount(4)
+  await expect(page.getByTestId('graph-scope')).toContainText('范围：神经网络基础')
+  expect(requests.length).toBe(2)
+  const sent2 = requests[1].messages[requests[1].messages.length - 1].content
+  expect(sent2).toContain('API Key')
+  expect(sent2).not.toContain('高斯过程')
+
+  // 切回贝叶斯优化：每个范围各存一份，直接打开那一份
+  await page.getByTestId('graph-close').click()
+  await node(page, '贝叶斯优化').click()
+  await page.getByTestId('generate-graph').click()
+  await expect(page.getByTestId('graph-node')).toHaveCount(3)
+  await expect(page.getByTestId('graph-scope')).toContainText('范围：贝叶斯优化')
+  expect(requests.length).toBe(2)
 })
