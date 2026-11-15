@@ -222,7 +222,7 @@ test('查重：点击已存在的词会弹窗，选择跳转到已有节点', { 
   await seed(page, { state: dupState() })
   await page.goto('/')
 
-  await page.locator('.hl-term', { hasText: '贝叶斯优化' }).click()
+  await page.locator('.hl-term', { hasText: '贝叶斯优化' }).click({ button: 'right' })
   await page.getByTestId('hl-add').click()
   await expect(page.getByTestId('dup-dialog')).toBeVisible()
   await expect(page.getByTestId('dup-dialog')).toContainText('大纲中已存在')
@@ -237,7 +237,7 @@ test('查重：选择新建副本会生成「（1）」节点且不覆盖原节�
   await seed(page, { state: dupState() })
   await page.goto('/')
 
-  await page.locator('.hl-term', { hasText: '贝叶斯优化' }).click()
+  await page.locator('.hl-term', { hasText: '贝叶斯优化' }).click({ button: 'right' })
   await page.getByTestId('hl-add').click()
   await page.getByTestId('dup-create').click()
 
@@ -250,7 +250,7 @@ test('分支：点击新词直接在大纲生成子节点，不弹查重窗', { 
   await seed(page, { state: freshTermState() })
   await page.goto('/')
 
-  await page.locator('.hl-term', { hasText: '梯度下降' }).click()
+  await page.locator('.hl-term', { hasText: '梯度下降' }).click({ button: 'right' })
   await page.getByTestId('hl-add').click()
 
   await expect(page.getByTestId('dup-dialog')).toBeHidden()
@@ -745,7 +745,7 @@ test('划词：标点与箭头只高亮选中的那一处', { tag: ['@F-27'] }, 
   expect(await highlightedOrdinals(page, '->')).toEqual([1, 2])
 
   // 删除也一对一：删掉第一处，另一处保留
-  await page.locator('.hl-term', { hasText: '->' }).first().click()
+  await page.locator('.hl-term', { hasText: '->' }).first().click({ button: 'right' })
   await page.getByTestId('hl-remove').click()
   await expect(page.locator('.hl-term')).toHaveCount(1)
   expect(await highlightedOrdinals(page, '->')).toEqual([2])
@@ -763,7 +763,7 @@ test('划词：标点与箭头只高亮选中的那一处', { tag: ['@F-27'] }, 
   await expect(answer).not.toContainText('**')
 
   // 删掉「，然后」不影响剩下的箭头
-  await page.locator('.hl-term', { hasText: '，然后' }).click()
+  await page.locator('.hl-term', { hasText: '，然后' }).click({ button: 'right' })
   await page.getByTestId('hl-remove').click()
   await expect(page.locator('.hl-term')).toHaveCount(1)
   expect(await highlightedOrdinals(page, '->')).toEqual([2])
@@ -800,7 +800,7 @@ test('划词：长选区与跨格式选区都能完整标记', { tag: ['@F-27'] 
   expect(boxes[0].right).toBeCloseTo(boxes[1].left, 0)
 
   // 点击其中一段，菜单对应整段选区，删除会整组移除
-  await answer.locator('.hl-term').first().click()
+  await answer.locator('.hl-term').first().click({ button: 'right' })
   await expect(page.getByTestId('hl-menu')).toContainText('重点内容结尾')
   await page.getByTestId('hl-remove').click()
   await expect(answer.locator('.hl-term')).toHaveCount(0)
@@ -838,7 +838,7 @@ test('划词：四种颜色可选，可换色且刷新后保持', { tag: ['@F-38
   await expect(answer.locator('.hl-term[data-color="blue"]')).toHaveCount(1)
 
   // 点已有高亮换色，不影响另一处
-  await answer.locator('.hl-term[data-color="yellow"]').click()
+  await answer.locator('.hl-term[data-color="yellow"]').click({ button: 'right' })
   await page.getByTestId('hl-color-green').click()
   await expect(answer.locator('.hl-term[data-color="yellow"]')).toHaveCount(0)
   await expect(answer.locator('.hl-term[data-color="green"]')).toHaveCount(1)
@@ -1113,7 +1113,7 @@ test('知识图谱：模型返回非结构化内容时降级为文本', { tag: [
 
 // ---------------------------------------------------------------- 高亮词操作菜单
 
-test('高亮词：点击可加入大纲或删除标记', { tag: ['@F-30'] }, async ({ page }) => {
+test('高亮词：右键可换色、加入大纲或删除标记', { tag: ['@F-30'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
   await openDefaultTabs(page)
@@ -1123,8 +1123,8 @@ test('高亮词：点击可加入大纲或删除标记', { tag: ['@F-30'] }, asy
   const term = page.locator('.hl-term', { hasText: 'Markdown' })
   await expect(term).toHaveCount(1)
 
-  // 点击高亮词 → 出现两个操作
-  await term.click()
+  // 右键高亮词 → 出现颜色与两个操作
+  await term.click({ button: 'right' })
   await expect(page.getByTestId('hl-menu')).toBeVisible()
   await expect(page.getByTestId('hl-add')).toContainText('加入大纲')
   await expect(page.getByTestId('hl-remove')).toContainText('删除标记')
@@ -1134,12 +1134,12 @@ test('高亮词：点击可加入大纲或删除标记', { tag: ['@F-30'] }, asy
   await expect(page.getByTestId('hl-menu')).toBeHidden()
 
   // 加入大纲：生成对应子节点
-  await term.click()
+  await term.click({ button: 'right' })
   await page.getByTestId('hl-add').click()
   await expect(node(page, 'Markdown')).toHaveCount(1)
 
   // 删除标记：高亮消失，但大纲节点保留
-  await page.locator('.hl-term', { hasText: 'Markdown' }).click()
+  await page.locator('.hl-term', { hasText: 'Markdown' }).click({ button: 'right' })
   await page.getByTestId('hl-remove').click()
   await expect(page.locator('.hl-term')).toHaveCount(0)
   await expect(node(page, 'Markdown')).toHaveCount(1)
@@ -2102,4 +2102,76 @@ test('对话：上级对话太长时先压成要点，改动前不重复压缩',
   await expect.poll(() => requests.length).toBe(3)
   expect(requests[2].messages[0].content).toContain('内置导师')
   expect(requests[2].messages.map(m => m.content).join('\n')).toContain('核函数决定后验的平滑性')
+})
+
+// ---------------------------------------------------------------- 高亮词：单击解释 / 双击跳转
+
+test('高亮词：左键单击弹解释，右键才是操作菜单', { tag: ['@F-54'] }, async ({ page }) => {
+  await seed(page)
+  const requests = await mockChat(page, ['Markdown 是一种轻量标记语言，用符号表达格式。'])
+  await page.goto('/')
+  await openDefaultTabs(page)
+
+  await selectInAnswer(page, 'Markdown')
+  await page.getByTestId('marker-btn').click()
+  const term = page.locator('.hl-term', { hasText: 'Markdown' })
+  await expect(term).toHaveCount(1)
+
+  // 左键单击：直接出解释卡片，不弹操作菜单
+  await term.click()
+  await expect(page.getByTestId('term-tip')).toBeVisible()
+  await expect(page.getByTestId('term-tip-body')).toContainText('轻量标记语言')
+  await expect(page.getByTestId('hl-menu')).toHaveCount(0)
+  await expect.poll(() => requests.length).toBe(1)
+  expect(requests[0].messages[0].content).toContain('术语解释')
+  expect(requests[0].messages[requests[0].messages.length - 1].content).toContain('Markdown')
+
+  // 同一个词再点：走缓存，不再请求模型
+  await page.mouse.click(640, 520)
+  await expect(page.getByTestId('term-tip')).toBeHidden()
+  await term.click()
+  await expect(page.getByTestId('term-tip-body')).toContainText('轻量标记语言')
+  expect(requests.length).toBe(1)
+
+  // 右键：才是换色 / 加入大纲 / 删除标记
+  await term.click({ button: 'right' })
+  await expect(page.getByTestId('hl-menu')).toBeVisible()
+  await expect(page.getByTestId('hl-color-green')).toHaveCount(1)
+  await expect(page.getByTestId('hl-add')).toContainText('加入大纲')
+  await expect(page.getByTestId('hl-remove')).toContainText('删除标记')
+  expect(requests.length).toBe(1)
+})
+
+test('高亮词：双击已建节点跳转，未建节点双击无反应', { tag: ['@F-55'] }, async ({ page }) => {
+  const state = {
+    version: 1,
+    outline: [
+      { id: 'a', name: '根话题', children: [], messages: [{ role: 'ai', text: '这里讲贝叶斯优化和梯度下降。' }] },
+      { id: 'x', name: '贝叶斯优化', children: [], messages: [{ role: 'ai', text: '已有节点的内容。' }] },
+    ],
+    openTabs: ['a'],
+    panes: [{ id: 'pane-1', tabId: 'a' }],
+    activePaneId: 'pane-1',
+    splitRatio: 50,
+    highlights: [{ text: '贝叶斯优化' }, { text: '梯度下降' }],
+  }
+  await seed(page, { state })
+  const requests = await mockChat(page)
+  await page.goto('/')
+
+  // 双击已建节点的词：直接跳过去，不弹解释
+  await page.locator('.hl-term', { hasText: '贝叶斯优化' }).dblclick()
+  await expect(page.getByTestId('pane-title')).toContainText('贝叶斯优化')
+  await expect(page.getByTestId('messages')).toContainText('已有节点的内容。')
+  await expect(page.getByTestId('term-tip')).toHaveCount(0)
+  expect(requests.length).toBe(0)
+
+  // 双击没有对应节点的词：什么都不发生
+  await node(page, '根话题').click()
+  await expect(page.getByTestId('pane-title')).toContainText('根话题')
+  await page.locator('.hl-term', { hasText: '梯度下降' }).dblclick()
+  await page.waitForTimeout(400)
+  await expect(page.getByTestId('pane-title')).toContainText('根话题')
+  await expect(page.getByTestId('term-tip')).toHaveCount(0)
+  expect(requests.length).toBe(0)
 })

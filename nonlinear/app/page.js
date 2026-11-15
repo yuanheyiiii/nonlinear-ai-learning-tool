@@ -531,6 +531,15 @@ const BRANCH_MAX_ANCESTORS = 8     // 最多回溯几层上级，再往上的只
 const DIGEST_INPUT_LIMIT = 4000    // 送去压缩的对话最多取多少字（超了取最近的部分）
 const DIGEST_TIMEOUT_MS = 20000    // 压缩最多等多久，超时就改用本地抽取
 
+// 单击高亮词的即时解释：短、直接、贴着上下文
+const TERM_CLICK_DELAY = 240       // 等这么久没有第二下，才当成单击
+const TERM_EXPLAIN_PROMPT = `【术语解释】解释用户给出的术语，用 3-5 句话，200 字以内。
+要求：
+1. 第一句直接给定义，不要任何开场白；
+2. 再给一个具体例子或直观类比；
+3. 如果给了它出现的上下文，就贴着上下文讲，不要泛泛而谈；
+4. 纯文字，不要标题、不要列表、不要总结段。`
+
 const DIGEST_PROMPT = `【记忆压缩】把下面这段学习对话压成 200 字以内的核心要点，供后续子话题参考。
 要求：
 1. 保留已经确认的定义、结论、公式、取舍与用户关注点；
@@ -682,7 +691,7 @@ async function digestConversation(turns, apiKey, config) {
 /* ============================================================
    Markdown 视图组件（方案二：自定义 strong 渲染器）
    ============================================================ */
-function MarkdownView({ text, highlights, onTermClick }) {
+function MarkdownView({ text, highlights, onTermClick, onTermContextMenu, onTermDoubleClick }) {
   const marks = useMemo(
     () => (highlights || [])
       .filter(h => h && h.text)
@@ -718,14 +727,18 @@ function MarkdownView({ text, highlights, onTermClick }) {
           color: p['data-color'] || 'yellow',
         }
         return (
-          <strong className="hl-term" data-color={mark.color} title="点击后可加入大纲、换色或删除标记" onClick={(e) => { e.stopPropagation(); onTermClick && onTermClick(mark, e) }}>
+          <strong className="hl-term" data-color={mark.color}
+            title="单击看解释，双击跳到同名节点；右键可换色、加入大纲或删除标记"
+            onClick={(e) => { e.stopPropagation(); onTermClick && onTermClick(mark, e) }}
+            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onTermContextMenu && onTermContextMenu(mark, e) }}
+            onDoubleClick={(e) => { e.stopPropagation(); onTermDoubleClick && onTermDoubleClick(mark, e) }}>
             {children}
           </strong>
         )
       }
       return <span {...props}>{children}</span>
     },
-  }), [onTermClick])
+  }), [onTermClick, onTermContextMenu, onTermDoubleClick])
 
   return (
     <div className="markdown-body">
@@ -2081,6 +2094,10 @@ export default function Home() {
   // ===== 划词标记 =====
   const [highlights, setHighlights] = useState([])
   const [termMenu, setTermMenu] = useState(null)
+  // 单击高亮词的即时解释卡片：{ term, x, y, content, loading, error }
+  const [termTip, setTermTip] = useState(null)
+  const termClickTimer = useRef(null)
+  const explainCacheRef = useRef(new Map())
   const [collapsedIds, setCollapsedIds] = useState([])
   // 搜索：输入即查，命中的聊天记录定位后短暂高亮
   const [searchQuery, setSearchQuery] = useState('')
@@ -2469,6 +2486,99 @@ function applySavedState(saved) {
       document.removeEventListener('keydown', onKey)
     }
   }, [termMenu])
+
+  // 单击解释卡片：点空白处或 Esc 关闭
+  useEffect(() => {
+    if (!termTip) return
+    function onDown(e) {
+      if (e.target.closest('[data-testid="term-tip"]') || e.target.closest('.hl-term')) return
+      setTermTip(null)
+    }
+    function onKey(e) { if (e.key === 'Escape') setTermTip(null) }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [termTip])
+
+  // ===== 高亮词：单击解释 / 右键菜单 / 双击跳转 =====
+  // 取术语所在的上下文片段，帮助模型贴着当前内容解释
+  function termContextText(mark, parentTabId) {
+    if (!mark.msgId) return ''
+    const msg = findMessages(outline, parentTabId).find(m => m.id === mark.msgId)
+    const raw = String(msg?.text || '')
+    if (!raw) return ''
+    const plain = raw.replace(/[*_`#>|]/g, '')
+    const at = plain.indexOf(mark.term || mark.text)
+    if (at < 0) return plain.slice(0, 140)
+    return plain.slice(Math.max(0, at - 60), Math.min(plain.length, at + 160))
+  }
+
+  async function explainTerm(mark, x, y, parentTabId) {
+    const key = String(mark.term || mark.text || '').trim()
+    if (!key) return
+    if (!apiKey && llmConfig.provider !== 'ollama') { setShowSettings(true); return }
+
+    const left = Math.max(8, Math.min(x, window.innerWidth - 336))
+    const top = Math.max(8, Math.min(y + 14, window.innerHeight - 260))
+    const cached = explainCacheRef.current.get(key)
+    if (cached) {
+      setTermTip({ term: key, x: left, y: top, content: cached, loading: false, error: '' })
+      return
+    }
+
+    setTermTip({ term: key, x: left, y: top, content: '', loading: true, error: '' })
+    const context = termContextText(mark, parentTabId)
+    try {
+      let acc = ''
+      await streamChat([
+        { role: 'system', content: TERM_EXPLAIN_PROMPT },
+        { role: 'user', content: context ? `术语：${key}\n\n它出现的上下文：${context}` : `术语：${key}` },
+      ], apiKey, delta => {
+        acc += delta
+        setTermTip(t => (t && t.term === key ? { ...t, content: acc } : t))
+      }, llmConfig)
+      const text = acc.trim()
+      if (text) explainCacheRef.current.set(key, text)
+      setTermTip(t => (t && t.term === key ? { ...t, loading: false, content: text } : t))
+    } catch (err) {
+      setTermTip(t => (t && t.term === key ? { ...t, loading: false, error: explainChatError(err) } : t))
+    }
+  }
+
+  // 单击要等一小会儿：期间来第二下就交给双击，避免双击时先闪一个解释
+  function handleTermClick(mark, e, parentTabId) {
+    if (e.detail > 1) return
+    if (termClickTimer.current) clearTimeout(termClickTimer.current)
+    const { clientX, clientY } = e
+    termClickTimer.current = setTimeout(() => {
+      termClickTimer.current = null
+      explainTerm(mark, clientX, clientY, parentTabId)
+    }, TERM_CLICK_DELAY)
+  }
+
+  function handleTermDoubleClick(mark, e, parentTabId) {
+    if (termClickTimer.current) {
+      clearTimeout(termClickTimer.current)
+      termClickTimer.current = null
+    }
+    const key = plainName(mark.term || mark.text)
+    if (!key) return
+    // 「加入大纲」加在当前节点的子节点里，先看这里，再找整棵大纲
+    const parent = findNodeById(outline, parentTabId)
+    const local = (parent?.children || []).find(c => plainName(c.name) === key)
+    const target = local || findNodeByName(outline, key)
+    if (!target) return
+    setTermTip(null)
+    openInPane(target.id)
+  }
+
+  function openTermMenu(mark, e, parentTabId) {
+    setTermTip(null)
+    setTermMenu({ ...mark, x: e.clientX, y: e.clientY, parentTabId })
+  }
 
   // ===== 划词标记 =====
   function handleMouseUp(e) {
@@ -3217,7 +3327,9 @@ function applySavedState(saved) {
               messages={findMessages(outline, pane.tabId)}
               nodeName={plainName(findNodeName(outline, pane.tabId))}
               highlights={highlights}
-              onTermClick={(mark, e) => setTermMenu({ ...mark, x: e.clientX, y: e.clientY, parentTabId: pane.tabId })}
+              onTermClick={(mark, e) => handleTermClick(mark, e, pane.tabId)}
+              onTermContextMenu={(mark, e) => openTermMenu(mark, e, pane.tabId)}
+              onTermDoubleClick={(mark, e) => handleTermDoubleClick(mark, e, pane.tabId)}
               onSend={(text) => sendMessage(pane.tabId, text)}
               isPaneDragging={paneDrag?.dragId === pane.id && paneDrag?.active}
               isPaneDropTarget={paneDrag?.active && paneDrag?.overId === pane.id && paneDrag?.dragId !== pane.id}
@@ -3260,6 +3372,28 @@ function applySavedState(saved) {
         </div>
       )}
 
+      {/* 单击高亮词的即时解释 */}
+      {termTip && (
+        <div data-testid="term-tip" onMouseDown={e => e.stopPropagation()}
+          style={{
+            position: 'fixed', left: termTip.x, top: termTip.y, width: '320px',
+            backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '10px',
+            boxShadow: '0 10px 30px rgba(0,0,0,0.16)', padding: '10px 12px', zIndex: 3200,
+          }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '6px' }}>
+            <span style={{ fontSize: '12px', fontWeight: 600, color: '#6d28d9', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {termTip.term}
+            </span>
+            <button data-testid="term-tip-close" title="关闭" onClick={() => setTermTip(null)}
+              style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#9ca3af', fontSize: '14px', lineHeight: 1, padding: 0 }}>×</button>
+          </div>
+          <div data-testid="term-tip-body"
+            style={{ fontSize: '12.5px', lineHeight: 1.7, color: termTip.error ? '#dc2626' : '#374151', whiteSpace: 'pre-wrap', maxHeight: '220px', overflowY: 'auto' }}>
+            {termTip.loading && !termTip.content ? '正在解释…' : (termTip.error || termTip.content)}
+          </div>
+        </div>
+      )}
+
       {/* 高亮词操作菜单 */}
       {termMenu && (
         <div data-testid="hl-menu" onClick={e => e.stopPropagation()}
@@ -3288,11 +3422,11 @@ function applySavedState(saved) {
           <div data-testid="hl-add" onClick={() => { const m = termMenu; setTermMenu(null); addChildToNode(m.parentTabId, m.text) }}
             style={{ padding: '7px 10px', fontSize: '13px', color: '#374151', cursor: 'pointer', borderRadius: '4px' }}
             onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f3f4f6'}
-            onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>➕ 加入大纲</div>
+            onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>加入大纲</div>
           <div data-testid="hl-remove" onClick={() => { const m = termMenu; setTermMenu(null); setHighlights(prev => prev.filter(h => !sameHighlight(h, m))) }}
             style={{ padding: '7px 10px', fontSize: '13px', color: '#dc2626', cursor: 'pointer', borderRadius: '4px' }}
             onMouseEnter={e => e.currentTarget.style.backgroundColor = '#fef2f2'}
-            onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>🗑 删除标记</div>
+            onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>删除标记</div>
         </div>
       )}
 
@@ -3557,7 +3691,7 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions }) {
 /* ============================================================
    Pane 组件（每个对话流）
    ============================================================ */
-function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, prompts = [], onOpenPrompts, branchPlan = null }) {
+function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onTermContextMenu, onTermDoubleClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, prompts = [], onOpenPrompts, branchPlan = null }) {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
 
@@ -3642,7 +3776,7 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
                 {msg.loading ? (
                   <span style={{ color: '#6b7280' }}>⏳ AI 正在思考...</span>
                 ) : msg.role === 'ai' ? (
-                  <MarkdownView text={msg.text} highlights={marks} onTermClick={onTermClick} />
+                  <MarkdownView text={msg.text} highlights={marks} onTermClick={onTermClick} onTermContextMenu={onTermContextMenu} onTermDoubleClick={onTermDoubleClick} />
                 ) : msg.text}
               </div>
             </div>
