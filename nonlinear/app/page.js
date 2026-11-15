@@ -2553,14 +2553,14 @@ function applySavedState(saved) {
     if (!apiKey && llmConfig.provider !== 'ollama') { setShowSettings(true); return }
 
     const left = Math.max(8, Math.min(x, window.innerWidth - 336))
-    const top = Math.max(8, Math.min(y + 14, window.innerHeight - 260))
+    const top = Math.max(8, Math.min(y + 14, window.innerHeight - 380))
     const cached = explainCacheRef.current.get(key)
     if (cached) {
-      setTermTip({ term: key, x: left, y: top, content: cached, loading: false, error: '' })
+      setTermTip({ term: key, x: left, y: top, content: cached, loading: false, error: '', parentTabId, menu: false })
       return
     }
 
-    setTermTip({ term: key, x: left, y: top, content: '', loading: true, error: '' })
+    setTermTip({ term: key, x: left, y: top, content: '', loading: true, error: '', parentTabId, menu: false })
     const context = termContextText(mark, parentTabId)
     try {
       let acc = ''
@@ -2590,6 +2590,15 @@ function applySavedState(saved) {
     }, TERM_CLICK_DELAY)
   }
 
+  // 高亮词对应的节点：「加入大纲」加在当前节点的子节点里，先看这里，再找整棵大纲
+  function findTermNode(term, parentTabId) {
+    const key = plainName(term)
+    if (!key) return null
+    const parent = findNodeById(outline, parentTabId)
+    const local = (parent?.children || []).find(c => plainName(c.name) === key)
+    return local || findNodeByName(outline, key)
+  }
+
   function handleTermDoubleClick(mark, e, parentTabId) {
     if (termClickTimer.current) {
       clearTimeout(termClickTimer.current)
@@ -2597,10 +2606,7 @@ function applySavedState(saved) {
     }
     const key = plainName(mark.term || mark.text)
     if (!key) return
-    // 「加入大纲」加在当前节点的子节点里，先看这里，再找整棵大纲
-    const parent = findNodeById(outline, parentTabId)
-    const local = (parent?.children || []).find(c => plainName(c.name) === key)
-    const target = local || findNodeByName(outline, key)
+    const target = findTermNode(key, parentTabId)
     if (!target) return
     setTermTip(null)
     openInPane(target.id)
@@ -2693,18 +2699,18 @@ function applySavedState(saved) {
     return null
   }
 
-  function addChildToNode(parentTabId, term) {
+  function addChildToNode(parentTabId, term, focus = false) {
     if (!parentTabId) return
     const existing = findNodeByName(outline, term)
     if (existing) {
       const nextName = generateUniqueName(outline, term)
-      setDupDialog({ term, existingNodeId: existing.id, parentTabId, nextName })
+      setDupDialog({ term, existingNodeId: existing.id, parentTabId, nextName, focus })
       return
     }
-    actuallyAddChild(parentTabId, term)
+    actuallyAddChild(parentTabId, term, focus)
   }
 
-  function actuallyAddChild(parentTabId, term) {
+  function actuallyAddChild(parentTabId, term, focus = false) {
     setCollapsedIds(prev => prev.filter(id => id !== parentTabId))
     const finalName = `✨ ${generateUniqueName(outline, term)}`
     const newChild = { id: 'n-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), name: finalName, children: [], messages: [] }
@@ -2715,6 +2721,8 @@ function applySavedState(saved) {
       }
       return insert(prev)
     })
+    if (focus) openInPane(newChild.id)
+    return newChild
   }
 
   // 每次改关键词都回到第一页、回到顶部，避免停留在上一次的浏览位置
@@ -3438,6 +3446,44 @@ function applySavedState(saved) {
             style={{ fontSize: '12.5px', lineHeight: 1.7, color: termTip.error ? '#dc2626' : '#374151', whiteSpace: 'pre-wrap', maxHeight: '220px', overflowY: 'auto' }}>
             {termTip.loading && !termTip.content ? '正在解释…' : (termTip.error || termTip.content)}
           </div>
+          {/* 右下角的小箭头：把解释里的词直接变成一次跳转或一个新节点 */}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '4px' }}>
+            <button data-testid="term-tip-more" title="更多操作" aria-expanded={termTip.menu ? 'true' : 'false'}
+              onClick={() => setTermTip(t => (t ? { ...t, menu: !t.menu } : t))}
+              onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f3f4f6'}
+              onMouseLeave={e => { if (!termTip.menu) e.currentTarget.style.backgroundColor = 'transparent' }}
+              style={{
+                border: 'none', background: termTip.menu ? '#f3f4f6' : 'transparent', cursor: 'pointer',
+                color: termTip.menu ? '#4b5563' : '#9ca3af', width: '26px', height: '22px',
+                borderRadius: '6px', padding: 0, fontSize: '10px', lineHeight: 1,
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+              }}>▼</button>
+            {termTip.menu && (() => {
+              const target = findTermNode(termTip.term, termTip.parentTabId)
+              const itemStyle = { padding: '7px 10px', fontSize: '13px', color: '#374151', cursor: 'pointer', borderRadius: '4px', whiteSpace: 'nowrap' }
+              return (
+                <div data-testid="term-tip-actions"
+                  style={{
+                    position: 'absolute', right: '12px', top: 'calc(100% + 4px)', minWidth: '148px',
+                    backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '8px',
+                    boxShadow: '0 8px 22px rgba(0,0,0,0.14)', padding: '4px', zIndex: 3201,
+                  }}>
+                  {target && (
+                    <div data-testid="term-tip-jump" title={'跳到「' + plainName(target.name) + '」'}
+                      onClick={() => { const id = target.id; setTermTip(null); openInPane(id) }}
+                      style={itemStyle}
+                      onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f3f4f6'}
+                      onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>跳到已有节点</div>
+                  )}
+                  <div data-testid="term-tip-add" title={'在「' + (findNodeName(outline, termTip.parentTabId) || '当前节点') + '」下新建'}
+                    onClick={() => { const t = termTip; setTermTip(null); addChildToNode(t.parentTabId, plainName(t.term), true) }}
+                    style={itemStyle}
+                    onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f3f4f6'}
+                    onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>新建为子节点</div>
+                </div>
+              )
+            })()}
+          </div>
         </div>
       )}
 
@@ -3579,7 +3625,7 @@ function applySavedState(saved) {
               <span style={{ fontSize: '12px', color: '#9ca3af' }}>选择“否”将在当前位置下新建为「<strong style={{ color: '#7c3aed' }}>{dupDialog.nextName}</strong>」。</span>
             </p>
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
-              <button data-testid="dup-create" onClick={() => { actuallyAddChild(dupDialog.parentTabId, dupDialog.term); setDupDialog(null) }}
+              <button data-testid="dup-create" onClick={() => { actuallyAddChild(dupDialog.parentTabId, dupDialog.term, dupDialog.focus); setDupDialog(null) }}
                 style={{ padding: '8px 16px', borderRadius: '8px', border: '1px solid #d1d5db', backgroundColor: 'white', color: '#374151', fontSize: '13px', cursor: 'pointer' }}>
                 否，新建为「{dupDialog.nextName}」
               </button>

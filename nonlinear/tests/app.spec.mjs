@@ -2176,6 +2176,58 @@ test('高亮词：双击已建节点跳转，未建节点双击无反应', { tag
   expect(requests.length).toBe(0)
 })
 
+test('高亮词：解释卡片右下角箭头可跳转已有节点或新建子节点', { tag: ['@F-57'] }, async ({ page }) => {
+  const state = {
+    version: 1,
+    outline: [
+      { id: 'a', name: '根话题', children: [], messages: [{ role: 'ai', text: '这里讲贝叶斯优化和梯度下降。' }] },
+      { id: 'x', name: '贝叶斯优化', children: [], messages: [{ role: 'ai', text: '已有节点的内容。' }] },
+    ],
+    openTabs: ['a'],
+    panes: [{ id: 'pane-1', tabId: 'a' }],
+    activePaneId: 'pane-1',
+    splitRatio: 50,
+    highlights: [{ text: '贝叶斯优化' }, { text: '梯度下降' }],
+  }
+  await seed(page, { state })
+  const requests = await mockChat(page, ['一句话解释。'])
+  await page.goto('/')
+
+  // 已有同名节点：箭头默认收起，点开两项都在
+  await page.locator('.hl-term', { hasText: '贝叶斯优化' }).click()
+  const tip = page.getByTestId('term-tip')
+  await expect(tip).toBeVisible()
+  await expect(page.getByTestId('term-tip-actions')).toHaveCount(0)
+  await page.getByTestId('term-tip-more').click()
+  const actions = page.getByTestId('term-tip-actions')
+  await expect(actions).toBeVisible()
+  await expect(page.getByTestId('term-tip-jump')).toContainText('跳到已有节点')
+  await expect(page.getByTestId('term-tip-add')).toContainText('新建为子节点')
+  expect(requests.length).toBe(1)
+
+  // 「跳到已有节点」：直接切到那个节点的标签，卡片关闭
+  await page.getByTestId('term-tip-jump').click()
+  await expect(page.getByTestId('pane-title')).toContainText('贝叶斯优化')
+  await expect(page.getByTestId('messages')).toContainText('已有节点的内容。')
+  await expect(tip).toHaveCount(0)
+
+  // 没有同名节点：只剩「新建为子节点」
+  await node(page, '根话题').click()
+  await expect(page.getByTestId('pane-title')).toContainText('根话题')
+  await page.locator('.hl-term', { hasText: '梯度下降' }).click()
+  await expect(tip).toBeVisible()
+  await page.getByTestId('term-tip-more').click()
+  await expect(page.getByTestId('term-tip-jump')).toHaveCount(0)
+  await page.getByTestId('term-tip-add').click()
+  await expect(node(page, '梯度下降')).toHaveCount(1)
+  await expect(page.getByTestId('pane-title')).toContainText('梯度下降')
+  await expect(tip).toHaveCount(0)
+  // 新建的是「根话题」的子节点：在侧栏里缩进到下一层
+  const parentBox = await node(page, '根话题').boundingBox()
+  const childBox = await node(page, '梯度下降').boundingBox()
+  expect(childBox.x).toBeGreaterThan(parentBox.x + 8)
+})
+
 // ---------------------------------------------------------------- 新手教程
 
 test('新手教程：固定在新建对话上方，打开后只读不可编辑', { tag: ['@F-56'] }, async ({ page }) => {
