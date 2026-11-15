@@ -96,6 +96,10 @@ const GLOBAL_CSS = `
 .hl-term[data-color="blue"]{background:#bfdbfe;color:#1e3a8a}
 .hl-term[data-color="pink"]{background:#fbcfe8;color:#9d174d}
 .hl-term[data-color="green"]{background:#bbf7d0;color:#14532d}
+.outline-more{opacity:0;transition:opacity .12s ease}
+.outline-row:hover .outline-more,.outline-more:focus-visible{opacity:.75}
+.outline-more:hover{opacity:1!important;background:#e5e7eb}
+@media (hover:none){.outline-more{opacity:.5}}
 `
 
 /* 系统提示词（想改 AI 人设就改这里） */
@@ -2280,6 +2284,15 @@ function applySavedState(saved) {
     setContextMenu({ x: e.clientX, y: e.clientY, nodeId })
   }
 
+  // 行右侧的 ⋯ 按钮：菜单贴着按钮弹出，右边缘对齐，别跑出视口
+  function handleNodeMenu(e, nodeId) {
+    e.preventDefault(); e.stopPropagation()
+    const r = e.currentTarget.getBoundingClientRect()
+    const x = Math.max(8, Math.min(r.right - 132, window.innerWidth - 136))
+    const y = Math.min(r.bottom + 4, window.innerHeight - 132)
+    setContextMenu({ x, y, nodeId })
+  }
+
   // ===== 重命名 =====
   const [renamingId, setRenamingId] = useState(null)
   const [renameValue, setRenameValue] = useState('')
@@ -3292,7 +3305,7 @@ function applySavedState(saved) {
           <OutlineTree
             nodes={outline} activeId={panes.find(p => p.id === activePaneId)?.tabId}
             onSelect={(nid) => openInPane(nid)}
-            onRightClick={handleRightClick} renamingId={renamingId} renameValue={renameValue}
+            onRightClick={handleRightClick} onOpenMenu={handleNodeMenu} renamingId={renamingId} renameValue={renameValue}
             setRenameValue={setRenameValue} renameInputRef={renameInputRef}
             confirmRename={confirmRename} startRename={startRename}
             dragState={dragState} isDragging={isDragging}
@@ -4083,7 +4096,7 @@ function PromptLibrary({ prompts, onChange, onClose, nodeName }) {
 /* ============================================================
    大纲递归组件
    ============================================================ */
-function OutlineTree({ nodes, activeId, onSelect, onRightClick, renamingId, renameValue, setRenameValue, renameInputRef, confirmRename, startRename, dragState, isDragging, onDragStart, onDragEnd, onDragOver, collapsedIds = [], onToggleCollapse, depth = 0 }) {
+function OutlineTree({ nodes, activeId, onSelect, onRightClick, onOpenMenu, renamingId, renameValue, setRenameValue, renameInputRef, confirmRename, startRename, dragState, isDragging, onDragStart, onDragEnd, onDragOver, collapsedIds = [], onToggleCollapse, depth = 0 }) {
   return nodes.map(node => {
     const hasChildren = node.children && node.children.length > 0
     const isCollapsed = collapsedIds.includes(node.id)
@@ -4094,7 +4107,7 @@ function OutlineTree({ nodes, activeId, onSelect, onRightClick, renamingId, rena
     return (
       <div key={node.id}>
         {showBefore && <div style={{ height: 2, backgroundColor: '#2563eb', marginLeft: depth * 16 + 8 }} />}
-        <div data-testid="outline-node" data-node-name={plainName(node.name)} data-node-id={node.id} onClick={() => { if (!isDragging) onSelect(node.id) }}
+        <div className="outline-row" data-testid="outline-node" data-node-name={plainName(node.name)} data-node-id={node.id} onClick={() => { if (!isDragging) onSelect(node.id) }}
           onContextMenu={e => onRightClick(e, node.id)}
           onMouseDown={e => onDragStart(e, node.id)} onMouseUp={onDragEnd} onMouseMove={e => onDragOver(e, node.id)}
           onMouseLeave={e => { onDragEnd(); if (node.id !== activeId && !isDragging) e.currentTarget.style.backgroundColor = 'transparent' }}
@@ -4119,11 +4132,19 @@ function OutlineTree({ nodes, activeId, onSelect, onRightClick, renamingId, rena
             <input ref={renameInputRef} value={renameValue} onChange={e => setRenameValue(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter') confirmRename() }} onBlur={confirmRename} onClick={e => e.stopPropagation()}
               style={{ flex: 1, fontSize: '14px', border: '1px solid #3b82f6', borderRadius: '4px', padding: '2px 6px', outline: 'none' }} />
-          ) : <span>{plainName(node.name)}</span>}
+          ) : <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{plainName(node.name)}</span>}
+          <button type="button" className="outline-more" data-testid="outline-more" data-node-id={node.id} title="节点操作" aria-label="节点操作"
+            onClick={e => { e.stopPropagation(); onOpenMenu(e, node.id) }}
+            onMouseDown={e => e.stopPropagation()}
+            style={{
+              marginLeft: 'auto', flexShrink: 0, border: 'none', background: 'transparent', color: '#6b7280',
+              cursor: 'pointer', width: '22px', height: '20px', borderRadius: '4px', padding: 0,
+              fontSize: '13px', lineHeight: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
+            }}>⋯</button>
         </div>
         {showAfter && <div style={{ height: 2, backgroundColor: '#2563eb', marginLeft: depth * 16 + 8 }} />}
         {hasChildren && !isCollapsed && (
-          <OutlineTree nodes={node.children} activeId={activeId} onSelect={onSelect} onRightClick={onRightClick}
+          <OutlineTree nodes={node.children} activeId={activeId} onSelect={onSelect} onRightClick={onRightClick} onOpenMenu={onOpenMenu}
             renamingId={renamingId} renameValue={renameValue} setRenameValue={setRenameValue} renameInputRef={renameInputRef}
             confirmRename={confirmRename} startRename={startRename} dragState={dragState} isDragging={isDragging}
             onDragStart={onDragStart} onDragEnd={onDragEnd} onDragOver={onDragOver}

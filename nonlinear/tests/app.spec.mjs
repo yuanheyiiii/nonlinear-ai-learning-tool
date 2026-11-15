@@ -2228,6 +2228,51 @@ test('高亮词：解释卡片右下角箭头可跳转已有节点或新建子�
   expect(childBox.x).toBeGreaterThan(parentBox.x + 8)
 })
 
+test('大纲：节点右侧的 ⋯ 按钮打开操作菜单', { tag: ['@F-58'] }, async ({ page }) => {
+  const state = {
+    version: 1,
+    outline: [
+      { id: 'a', name: '根话题', children: [], messages: [{ role: 'ai', text: '第一个话题。' }] },
+      { id: 'b', name: '另一个话题', children: [], messages: [{ role: 'ai', text: '第二个话题。' }] },
+    ],
+    openTabs: ['a'],
+    panes: [{ id: 'pane-1', tabId: 'a' }],
+    activePaneId: 'pane-1',
+    splitRatio: 50,
+  }
+  await seed(page, { state })
+  await mockChat(page)
+  await page.goto('/')
+
+  const row = node(page, '另一个话题')
+  const more = row.locator('[data-testid="outline-more"]')
+  await expect(more).toHaveCount(1)
+  // 平时淡出，悬停到这一行才显形
+  expect(await more.evaluate(el => getComputedStyle(el).opacity)).toBe('0')
+  await row.hover()
+  await expect.poll(() => more.evaluate(el => getComputedStyle(el).opacity)).toBe('0.75')
+
+  // 点开就是那三个操作，挂在按钮下方
+  await more.click()
+  await expect(page.getByTestId('menu-rename')).toBeVisible()
+  await expect(page.getByTestId('menu-new-branch')).toBeVisible()
+  await expect(page.getByTestId('menu-delete')).toBeVisible()
+  const menuBox = await page.getByTestId('menu-rename').boundingBox()
+  const btnBox = await more.boundingBox()
+  expect(menuBox.y).toBeGreaterThan(btnBox.y + btnBox.height - 1)
+  // 点 ⋯ 只开菜单，不切换当前标签
+  await expect(page.getByTestId('pane-title')).toContainText('根话题')
+
+  // 菜单作用于这一行的节点
+  await page.getByTestId('menu-delete').click()
+  await expect(node(page, '另一个话题')).toHaveCount(0)
+  await expect(node(page, '根话题')).toHaveCount(1)
+
+  // 右键入口仍然等价可用
+  await node(page, '根话题').click({ button: 'right' })
+  await expect(page.getByTestId('menu-rename')).toBeVisible()
+})
+
 // ---------------------------------------------------------------- 新手教程
 
 test('新手教程：固定在新建对话上方，打开后只读不可编辑', { tag: ['@F-56'] }, async ({ page }) => {
