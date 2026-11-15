@@ -118,37 +118,6 @@ const SYSTEM_PROMPT = `你是"非线性 AI 学习工具"的内置导师，基于
 【重要】必须使用 Markdown 格式输出：用 ## / ### 做标题，- 做列表，**加粗**标注关键术语，需要对比时用表格。
 用户用中文提问就用中文回答，用英文就用英文回答。`
 
-const TUTORIAL_ID = 'tutorial'
-
-/* 新手教程（只读文件）：内容全部内置，不进大纲、不可编辑 */
-const TUTORIAL_MARKDOWN = `## 三步开始这条支线
-
-1. **新建对话**：把你此刻想搞清楚的问题写进去，一个问题就是一个节点。
-2. **在回答里划词**：选中不懂的词，点「标记」，它就变成高亮词。
-3. **把词变成树枝**：右键高亮词 → 加入大纲，它成为当前节点的子节点。你的学习路径就这样长成一棵树。
-
-## 高亮词的三个手势
-
-| 手势 | 作用 |
-| --- | --- |
-| 左键单击 | 就地弹出解释卡片：先一句话说清是什么，再给例子或类比 |
-| 右键 | 换颜色、加入大纲、删除标记 |
-| 双击 | 这个词已经是某个节点时，直接跳过去；没建过节点则没有反应 |
-
-## 子节点记得来时的路
-
-在子节点提问时，从根节点到当前节点这一整条支线的对话都会带上。短对话原样保留，长对话压成 200 字以内的要点，只在你改过父节点对话后重新压缩；输入框上方会写明这次带了哪些上级节点。
-
-## 知识图谱不是思维导图
-
-左下角「生成知识图谱」按**当前打开的这一枝**生成：模型会重新组织概念之间的层级，不复用你的学习顺序和大纲父子关系。每个范围各存一张图，切回来直接复用。
-
-## 都在这台浏览器里
-
-大纲、对话、图谱、提示词和 API Key 都只写入本机 localStorage，没有账号也没有云端同步；换设备或清理浏览器数据会丢失。
-
-> 现在就试：新建对话 → 问一个正在困扰你的问题 → 在回答里划一个词。`
-
 const SEARCH_PAGE_SIZE = 20
 
 // 模型服务商预设：全部走 OpenAI 兼容协议（/chat/completions + SSE）
@@ -2182,7 +2151,7 @@ function applySavedState(saved) {
 
     // 只恢复仍然存在的节点，避免删掉节点后留下悬空标签
     const validTabs = Array.isArray(saved.openTabs)
-      ? saved.openTabs.filter(id => id === TUTORIAL_ID || !!findNodeById(nodes, id))
+      ? saved.openTabs.filter(id => !!findNodeById(nodes, id))
       : []
     setOpenTabs(validTabs)
     setWelcome(typeof saved.welcome === 'boolean' ? saved.welcome : validTabs.length === 0)
@@ -2190,7 +2159,7 @@ function applySavedState(saved) {
     const rawPanes = Array.isArray(saved.panes) ? saved.panes : []
     const validPanes = rawPanes.map(p => ({
       ...p,
-      tabId: p.tabId && (p.tabId === TUTORIAL_ID || findNodeById(nodes, p.tabId)) ? p.tabId : null,
+      tabId: p.tabId && findNodeById(nodes, p.tabId) ? p.tabId : null,
     }))
     if (validPanes.length > 0) {
       setPanes(validPanes)
@@ -3141,7 +3110,6 @@ function applySavedState(saved) {
   }
 
   // 图谱范围跟着当前打开的节点走，侧栏按钮下的说明也用这一份
-  const tutorialActive = panes.some(p => p.tabId === TUTORIAL_ID)
   const graphScope = graphScopeFor(outline, panes.find(p => p.id === activePaneId)?.tabId)
   const graphScopeTerms = collectAllNames(graphScope.nodes).size
 
@@ -3173,21 +3141,6 @@ function applySavedState(saved) {
             <button data-testid="sidebar-collapse" onClick={() => setOutlineCollapsed(true)} title="折叠大纲"
               style={{ width: '22px', height: '22px', padding: 0, border: '1px solid #e5e7eb', borderRadius: '6px', backgroundColor: 'white', color: '#6b7280', fontSize: '12px', lineHeight: 1, cursor: 'pointer' }}>«</button>
           </div>
-
-          <button data-testid="tutorial-entry" data-active={tutorialActive ? 'true' : undefined}
-            onClick={() => openInPane(TUTORIAL_ID)} title="新手教程（只读）"
-            style={{
-              width: 'calc(100% - 16px)', margin: '0 8px 8px', padding: '7px 12px', boxSizing: 'border-box',
-              display: 'flex', alignItems: 'center', gap: '8px',
-              border: '1px dashed #d1d5db', borderRadius: '8px',
-              backgroundColor: tutorialActive ? '#f5f3ff' : '#f9fafb',
-              color: tutorialActive ? '#6d28d9' : '#4b5563', fontSize: '13px', cursor: 'pointer', textAlign: 'left'
-            }}
-            onMouseEnter={e => { if (!tutorialActive) e.currentTarget.style.backgroundColor = '#f3f4f6' }}
-            onMouseLeave={e => { if (!tutorialActive) e.currentTarget.style.backgroundColor = '#f9fafb' }}>
-            <span style={{ fontSize: '14px', lineHeight: 1 }}>📘</span> 新手教程
-            <span style={{ marginLeft: 'auto', fontSize: '11px', color: '#a78bfa' }}>只读</span>
-          </button>
 
           <button data-testid="new-chat" onClick={() => { setWelcome(true); changeSearchQuery('') }} title="开启一段自由对话"
             style={{
@@ -3361,7 +3314,7 @@ function applySavedState(saved) {
         <>
         <div ref={tabsBarRef} style={{ display: 'flex', backgroundColor: '#f3f4f6', borderBottom: '1px solid #e5e7eb', padding: '8px 8px 0 8px', gap: '4px', overflowX: 'auto', flexShrink: 0 }}>
           {openTabs.map(tabId => {
-            const name = tabId === TUTORIAL_ID ? '📘 新手教程' : plainName(findNodeName(outline, tabId))
+            const name = plainName(findNodeName(outline, tabId))
             const isActive = panes.some(p => p.id === activePaneId && p.tabId === tabId)
             const isDraggingThis = tabDrag?.tabId === tabId
             return (
@@ -3800,7 +3753,6 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions }) {
 function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onTermContextMenu, onTermDoubleClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, prompts = [], onOpenPrompts, branchPlan = null }) {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
-  const isTutorial = pane.tabId === TUTORIAL_ID
 
   // 支线记忆摘要：告诉用户这次带了哪些上级节点、其中几条是压缩过的
   const memoryParts = []
@@ -3848,19 +3800,14 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
           cursor: isPaneDragging ? 'grabbing' : 'grab', userSelect: 'none'
         }}>
         <span data-testid="pane-title" style={{ fontSize: '13px', fontWeight: '600', color: isActive ? '#1d4ed8' : '#374151' }}>
-          {isTutorial ? '⠿ 📘 新手教程 · 只读' : `⠿ 📂 ${nodeName || '未选择节点'}`}
+          {`⠿ 📂 ${nodeName || '未选择节点'}`}
         </span>
         {canClose && <span className="pane-close" data-testid="pane-close" onClick={onClose} style={{ cursor: 'pointer', color: '#9ca3af', fontSize: '16px', padding: '0 4px' }} title="关闭分屏">×</span>}
       </div>
 
       {/* 消息区 */}
       <div data-testid="messages" style={{ flex: 1, padding: '16px', overflowY: 'auto' }}>
-        {isTutorial ? (
-          <div data-testid="tutorial-view" className="markdown-body"
-            style={{ maxWidth: '760px', margin: '0 auto', fontSize: '13px', color: '#1f2937' }}>
-            <MarkdownView text={TUTORIAL_MARKDOWN} highlights={[]} />
-          </div>
-        ) : !pane.tabId ? (
+        {!pane.tabId ? (
           <div style={{ textAlign: 'center', color: '#9ca3af', fontSize: '14px', marginTop: '60px' }}>从左侧大纲选择节点</div>
         ) : messages.length === 0 ? (
           <div style={{ textAlign: 'center', color: '#9ca3af', fontSize: '13px', marginTop: '40px' }}>还没有对话，在下方提问开始学习 🎓</div>
@@ -3897,8 +3844,8 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
         )}
       </div>
 
-      {/* 输入框（只读教程不显示） */}
-      {pane.tabId && !isTutorial && (
+      {/* 输入框 */}
+      {pane.tabId && (
         <div style={{ borderTop: '1px solid #e5e7eb', padding: '12px', backgroundColor: 'white', flexShrink: 0 }}>
           {memoryParts.length > 0 && (
             <div data-testid="branch-memory" data-memory-items={branchPlan.items.length}
