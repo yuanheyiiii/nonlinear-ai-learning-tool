@@ -2012,3 +2012,94 @@ test('图谱范围：只按当前这一枝生成，别的主题不混进来', { 
   await expect(page.getByTestId('graph-scope')).toContainText('范围：贝叶斯优化')
   expect(requests.length).toBe(2)
 })
+
+// ---------------------------------------------------------------- 支线记忆
+
+test('对话：子节点提问带上整条支线的父节点记忆', { tag: ['@F-53'] }, async ({ page }) => {
+  await seed(page, {
+    state: graphState([{
+      id: 'bayes', name: '贝叶斯优化', messages: [
+        { role: 'user', text: '贝叶斯优化适合什么问题？' },
+        { role: 'ai', text: '适合目标函数很贵、评估次数有限的场景。' },
+      ], children: [{
+        id: 'gp', name: '高斯过程', messages: [
+          { role: 'user', text: '高斯过程的核函数怎么选？' },
+          { role: 'ai', text: '先按平滑性选：平方指数核最平滑，Matern 更灵活。' },
+        ], children: [{ id: 'kernel', name: '核函数', messages: [], children: [] }],
+      }],
+    }], 'kernel'),
+  })
+  const requests = await mockChat(page)
+  await page.goto('/')
+
+  // 提问前就能看到这条支线带上了哪些上级节点
+  const brief = page.getByTestId('branch-memory')
+  await expect(brief).toBeVisible()
+  await expect(brief).toContainText('贝叶斯优化 › 高斯过程')
+  await expect(brief).toContainText('2 段原文')
+
+  await page.getByTestId('chat-input').fill('核函数怎么保证正定？')
+  await page.getByTestId('send').click()
+  await expect(page.getByTestId('msg-ai').last()).toContainText('这是测试回答。')
+
+  // 两条上级对话原样带上：短对话不额外调用模型压缩，只发本次提问这一个请求
+  await expect.poll(() => requests.length).toBe(1)
+  const sent = requests[0].messages
+  expect(sent[0].role).toBe('system')
+  expect(sent[1].role).toBe('system')
+  expect(sent[1].content).toContain('学习路径：贝叶斯优化 › 高斯过程 › 核函数')
+  expect(sent[1].content).toContain('适合目标函数很贵')
+  expect(sent[1].content).toContain('平方指数核最平滑')
+  // 顺序从远到近，近的父节点排在后面
+  expect(sent[1].content.indexOf('贝叶斯优化」')).toBeLessThan(sent[1].content.indexOf('高斯过程」'))
+  expect(sent[sent.length - 1]).toEqual({ role: 'user', content: '核函数怎么保证正定？' })
+})
+
+test('对话：上级对话太长时先压成要点，改动前不重复压缩', { tag: ['@F-53'] }, async ({ page }) => {
+  // 父节点聊了 6 轮、每轮都有大段推导，合计远超 800 字，必须压缩
+  const verbose = Array.from({ length: 6 }, (_, i) => ([
+    { role: 'user', text: `第 ${i + 1} 个问题：核函数的平滑性怎么影响后验？` },
+    { role: 'ai', text: `第 ${i + 1} 轮回答：${'这里是一大段啰嗦的推导过程，用来把父节点对话撑长。'.repeat(6)}` },
+  ])).flat()
+  await seed(page, {
+    state: graphState([{
+      id: 'bayes', name: '贝叶斯优化', messages: verbose,
+      children: [{ id: 'gp', name: '高斯过程', messages: [], children: [] }],
+    }], 'gp'),
+  })
+
+  const requests = []
+  await page.route('**/api/chat', async route => {
+    const body = route.request().postDataJSON()
+    requests.push(body)
+    const digesting = String(body.messages?.[0]?.content || '').includes('【记忆压缩】')
+    const chunks = digesting ? ['要点：', '核函数决定后验的平滑性。'] : ['这是回答。']
+    const sse = chunks
+      .map(c => `data: ${JSON.stringify({ choices: [{ delta: { content: c } }] })}\n\n`)
+      .join('') + 'data: [DONE]\n\n'
+    await route.fulfill({ status: 200, headers: { 'content-type': 'text/event-stream' }, body: sse })
+  })
+  await page.goto('/')
+
+  await expect(page.getByTestId('branch-memory')).toContainText('1 段压缩')
+  await page.getByTestId('chat-input').fill('第一个问题')
+  await page.getByTestId('send').click()
+  await expect(page.getByTestId('msg-ai').last()).toContainText('这是回答。')
+
+  // 先压成要点，再用压缩结果提问
+  await expect.poll(() => requests.length).toBe(2)
+  expect(requests[0].messages[0].content).toContain('【记忆压缩】')
+  const sent = requests[1].messages
+  const joined = sent.map(m => m.content).join('\n')
+  expect(joined).toContain('核函数决定后验的平滑性')
+  // 父节点的原文没有塞进提问请求
+  expect(joined).not.toContain('啰嗦的推导过程')
+
+  // 父节点对话没变：再问一次直接用缓存，不再压缩
+  await page.getByTestId('chat-input').fill('第二个问题')
+  await page.getByTestId('send').click()
+  await expect(page.getByTestId('msg-ai')).toHaveCount(2)
+  await expect.poll(() => requests.length).toBe(3)
+  expect(requests[2].messages[0].content).toContain('内置导师')
+  expect(requests[2].messages.map(m => m.content).join('\n')).toContain('核函数决定后验的平滑性')
+})
