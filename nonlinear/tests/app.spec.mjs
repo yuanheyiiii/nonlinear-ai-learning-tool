@@ -8,7 +8,7 @@ const KEY_STORAGE = 'deepseek_api_key'
  * 初始存档注入：在页面脚本执行前写入 localStorage。
  * 这样每个用例都从确定状态开始，不依赖上一个用例的副作用。
  */
-async function seed(page, { state, apiKey = 'sk-test-key' } = {}) {
+async function seed(page, { state = DEMO_STATE, apiKey = 'sk-test-key' } = {}) {
   await page.addInitScript(([k, s, storeKey]) => {
     // 同一标签页只注入一次：reload 后应保留页面的真实存档，而不是被重新覆盖
     if (sessionStorage.getItem('__seeded__')) return
@@ -23,7 +23,34 @@ function node(page, name) {
   return page.locator(`[data-testid="outline-node"][data-node-name="${name}"]`)
 }
 
-/** 打开示例里的「贝叶斯优化 + 高斯过程」两个标签，模拟旧的默认首屏 */
+/** 有内容可操作的样例大纲：新用户默认是空的，需要这些数据结构时由用例自己注入 */
+const DEMO_STATE = {
+  version: 1,
+  outline: [
+    {
+      id: '1', name: '贝叶斯优化', children: [
+        {
+          id: '2', name: '高斯过程', children: [],
+          messages: [
+            { role: 'user', text: '什么是高斯过程？能用一个生活中的例子解释吗？' },
+            { role: 'ai', text: '配置好左下角 API Key 后，在这里提问，我会用 **Markdown** 流式回答。\n\n划词选中任意内容 → 点「🏷️ 标记」→ 该词会在后续回答中高亮显示 → 点击高亮词即可加入左侧大纲。' },
+          ],
+        },
+        { id: '3', name: '代理函数', children: [], messages: [] },
+        { id: '4', name: '采集函数', children: [], messages: [] },
+      ],
+      messages: [],
+    },
+    { id: '5', name: '神经网络基础', children: [], messages: [] },
+  ],
+  openTabs: [],
+  panes: [{ id: 'pane-1', tabId: null }],
+  activePaneId: 'pane-1',
+  splitRatio: 50,
+  highlights: [],
+}
+
+/** 打开样例大纲里的「贝叶斯优化 + 高斯过程」两个标签（数据由 seed 默认注入） */
 async function openDefaultTabs(page) {
   await node(page, '贝叶斯优化').click()
   await node(page, '高斯过程').click()
@@ -99,12 +126,12 @@ function freshTermState() {
 
 // ---------------------------------------------------------------- 基础渲染
 
-test('首屏：渲染示例大纲，无 Key 时自动弹出设置窗', { tag: ['@F-01', '@F-05'] }, async ({ page }) => {
+test('首屏：空大纲 + 欢迎页，无 Key 时自动弹出设置窗', { tag: ['@F-01'] }, async ({ page }) => {
   await page.goto('/')
   await expect(page.getByTestId('settings-modal')).toBeVisible()
-  await expect(page.getByTestId('outline-node')).toHaveCount(5)
-  await expect(page.getByTestId('outline')).toContainText('贝叶斯优化')
-  await expect(page.getByTestId('outline')).toContainText('神经网络基础')
+  // 新用户不被塞任何示例数据
+  await expect(page.getByTestId('outline-node')).toHaveCount(0)
+  await expect(page.getByTestId('outline-empty')).toBeVisible()
   // 主区域停在欢迎页，不预先打开标签
   await expect(page.getByTestId('welcome')).toBeVisible()
   await expect(page.getByTestId('tab')).toHaveCount(0)
@@ -206,13 +233,14 @@ test('持久化：刷新后大纲、对话、标签都还在', { tag: ['@F-25'] 
   await expect(page.getByTestId('pane')).toContainText('高斯过程')
 })
 
-test('持久化：存档版本不匹配时回退到示例数据，而不是白屏', { tag: ['@F-26'] }, async ({ page }) => {
+test('持久化：存档版本不匹配时回退到空大纲，而不是白屏', { tag: ['@F-26'] }, async ({ page }) => {
   await seed(page, {
     state: { version: 999, outline: [{ id: 'z', name: '过期节点', children: [], messages: [] }] },
   })
   await page.goto('/')
 
-  await expect(page.getByTestId('outline-node')).toHaveCount(5)
+  await expect(page.getByTestId('outline-node')).toHaveCount(0)
+  await expect(page.getByTestId('outline-empty')).toBeVisible()
   await expect(page.getByTestId('outline')).not.toContainText('过期节点')
 })
 
@@ -288,7 +316,7 @@ test('大纲：右键菜单可以重命名节点', { tag: ['@F-07'] }, async ({ 
 
 // ---------------------------------------------------------------- 存档管理
 
-test('存档：清除本地数据后回到初始示例', { tag: ['@F-04'] }, async ({ page }) => {
+test('存档：清除本地数据后回到空大纲', { tag: ['@F-04'] }, async ({ page }) => {
   await seed(page, { state: dupState() })
   await page.goto('/')
 
@@ -298,7 +326,8 @@ test('存档：清除本地数据后回到初始示例', { tag: ['@F-04'] }, asy
   await page.getByTestId('clear-storage').click()
 
   await page.waitForLoadState('load')
-  await expect(page.getByTestId('outline-node')).toHaveCount(5)
+  await expect(page.getByTestId('outline-node')).toHaveCount(0)
+  await expect(page.getByTestId('outline-empty')).toBeVisible()
   expect(await page.evaluate(k => localStorage.getItem(k), STORAGE_KEY)).toBeNull()
 })
 
@@ -1345,6 +1374,8 @@ test('搜索：面板高度随结果自适应，点击搜索外区域退出', { 
 // ---------------------------------------------------------------- 服务商配置
 
 test('模型：可切换服务商预设或自定义兼容接口', { tag: ['@F-36'] }, async ({ page }) => {
+  // 不带 Key：首屏自动弹设置窗
+  await seed(page, { apiKey: null })
   const requests = await mockChat(page)
   await page.goto('/')
 

@@ -1993,23 +1993,8 @@ function KnowledgeGraph({ tree, floaters = [], relations = [], view, onViewChang
    主组件
    ============================================================ */
 export default function Home() {
-  const [outline, setOutline] = useState([
-    {
-      id: '1', name: '贝叶斯优化', children: [
-        {
-          id: '2', name: '高斯过程', children: [],
-          messages: [
-            { role: 'user', text: '什么是高斯过程？能用一个生活中的例子解释吗？' },
-            { role: 'ai', text: '配置好左下角 API Key 后，在这里提问，我会用 **Markdown** 流式回答。\n\n划词选中任意内容 → 点「🏷️ 标记」→ 该词会在后续回答中高亮显示 → 点击高亮词即可加入左侧大纲。' }
-          ]
-        },
-        { id: '3', name: '代理函数', children: [], messages: [] },
-        { id: '4', name: '采集函数', children: [], messages: [] },
-      ],
-      messages: []
-    },
-    { id: '5', name: '神经网络基础', children: [], messages: [] }
-  ])
+  // 新用户从零开始：不发示例数据，也不替别人建好节点
+  const [outline, setOutline] = useState([])
 
   // ===== API Key =====
   const [apiKey, setApiKey] = useState('')
@@ -3309,6 +3294,11 @@ function applySavedState(saved) {
           padding: isSearching ? '0 8px' : '4px 8px 16px', boxSizing: 'border-box',
           overflowY: 'auto', flex: 1, minHeight: 0
         }}>
+          {outline.length === 0 && !isSearching && (
+            <div data-testid="outline-empty" style={{ padding: '16px 10px', fontSize: '12px', lineHeight: 1.9, color: '#9ca3af' }}>
+              还没有话题。<br />在右侧输入框里提问，第一条会自动成为大纲的根节点。
+            </div>
+          )}
           <OutlineTree
             nodes={outline} activeId={panes.find(p => p.id === activePaneId)?.tabId}
             onSelect={(nid) => openInPane(nid)}
