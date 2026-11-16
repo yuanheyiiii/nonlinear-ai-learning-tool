@@ -1858,6 +1858,15 @@ test('快捷提问：点短语按钮自动带节点名发送', { tag: ['@F-50'] 
   await expect(page.getByTestId('prompt-chip')).toHaveCount(4)
   await expect(page.getByTestId('prompt-chip').first()).toHaveText('是什么')
 
+  // 栏首是附件按钮，栏尾紧跟最后一个短语的是编辑提示词库的 ＋
+  const firstChip = await page.getByTestId('prompt-chip').first().boundingBox()
+  const lastChip = await page.getByTestId('prompt-chip').last().boundingBox()
+  const attachBox = await page.getByTestId('attach-button').boundingBox()
+  const addBox = await page.getByTestId('prompt-manage').boundingBox()
+  expect(attachBox.x + attachBox.width).toBeLessThan(firstChip.x)
+  expect(addBox.x).toBeGreaterThan(lastChip.x + lastChip.width)
+  expect(addBox.x - (lastChip.x + lastChip.width)).toBeLessThan(20)
+
   // 点一下直接发送，不用先在输入框打字
   await page.locator('[data-testid="prompt-chip"][data-prompt-title="是什么"]').click()
   await expect(page.getByTestId('msg-user')).toHaveText('贝叶斯优化是什么？')
@@ -1893,6 +1902,7 @@ test('提示词库：自定义模板跨窗口复用，发送时替换节点名',
   await page.getByTestId('prompt-insert-node').last().click()
   await expect(tplInput).toHaveValue('用三步解释{{节点}}')
   await tplInput.fill('用三步解释{{节点}}。')
+  await expect(tplInput).toHaveValue('用三步解释{{节点}}。')
 
   // 预览里占位显示成当前节点名
   await expect(page.getByTestId('prompt-preview').last()).toContainText('用三步解释贝叶斯优化。')

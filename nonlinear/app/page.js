@@ -4038,6 +4038,19 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
             display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px',
             overflowX: 'auto', paddingBottom: '2px'
           }}>
+            <input ref={fileRef} type="file" data-testid="file-input" onChange={pickFile} style={{ display: 'none' }}
+              accept=".txt,.md,.markdown,.csv,.tsv,.json,.js,.jsx,.ts,.tsx,.py,.java,.c,.h,.cpp,.hpp,.go,.rs,.rb,.php,.html,.htm,.css,.scss,.xml,.yaml,.yml,.toml,.ini,.log,.sql,.sh,.bash,.pdf,.docx,.png,.jpg,.jpeg,.webp,.bmp" />
+            <button type="button" data-testid="attach-button" onClick={() => fileRef.current?.click()}
+              disabled={sending || attach?.status === 'parsing'}
+              title="添加文件（txt / md / pdf / docx / 图片）"
+              style={{
+                flexShrink: 0, width: '24px', height: '24px', lineHeight: 1, borderRadius: '999px', padding: 0,
+                border: '1px solid #e5e7eb',
+                backgroundColor: (sending || attach?.status === 'parsing') ? '#f3f4f6' : 'white',
+                color: (sending || attach?.status === 'parsing') ? '#9ca3af' : '#4b5563',
+                cursor: (sending || attach?.status === 'parsing') ? 'default' : 'pointer', fontSize: '13px',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+              }}>📎</button>
             {prompts.map(p => (
               <button key={p.id} type="button" data-testid="prompt-chip" data-prompt-title={p.title}
                 onClick={() => handlePrompt(p)} disabled={sending}
@@ -4052,7 +4065,7 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
             ))}
             <button type="button" data-testid="prompt-manage" onClick={onOpenPrompts} title="编辑提示词库"
               style={{
-                flexShrink: 0, marginLeft: 'auto', width: '24px', height: '24px', lineHeight: 1,
+                flexShrink: 0, width: '24px', height: '24px', lineHeight: 1,
                 border: '1px dashed #d1d5db', borderRadius: '999px', backgroundColor: 'white',
                 color: '#6b7280', fontSize: '14px', cursor: 'pointer'
               }}>＋</button>
@@ -4082,17 +4095,6 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
             </div>
           )}
           <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-end' }}>
-            <input ref={fileRef} type="file" data-testid="file-input" onChange={pickFile} style={{ display: 'none' }}
-              accept=".txt,.md,.markdown,.csv,.tsv,.json,.js,.jsx,.ts,.tsx,.py,.java,.c,.h,.cpp,.hpp,.go,.rs,.rb,.php,.html,.htm,.css,.scss,.xml,.yaml,.yml,.toml,.ini,.log,.sql,.sh,.bash,.pdf,.docx,.png,.jpg,.jpeg,.webp,.bmp" />
-            <button type="button" data-testid="attach-button" onClick={() => fileRef.current?.click()}
-              disabled={sending || attach?.status === 'parsing'}
-              title="添加文件（txt / md / pdf / docx / 图片）"
-              style={{
-                flexShrink: 0, width: '34px', height: '34px', lineHeight: 1, borderRadius: '8px',
-                border: '1px solid #d1d5db', backgroundColor: (sending || attach?.status === 'parsing') ? '#f3f4f6' : 'white',
-                color: (sending || attach?.status === 'parsing') ? '#9ca3af' : '#4b5563',
-                cursor: (sending || attach?.status === 'parsing') ? 'default' : 'pointer', fontSize: '15px',
-              }}>📎</button>
             <textarea ref={taRef} data-testid="chat-input" value={input} rows={1}
               onChange={e => setInput(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); handleSend() } }}
@@ -4150,10 +4152,12 @@ function PromptLibrary({ prompts, onChange, onClose, nodeName }) {
     const cur = prompts.find(p => p.id === id)
     const el = taRefs.current[id]
     if (!cur) return
+    // 以输入框里的实时内容为准：state 可能还落后于用户刚敲进去的字
+    const base = el ? el.value : cur.template
     const focused = el && document.activeElement === el
-    const pos = focused ? el.selectionStart : cur.template.length
+    const pos = focused ? el.selectionStart : base.length
     const end = focused ? el.selectionEnd : pos
-    const next = (cur.template.slice(0, pos) + PROMPT_NODE_TOKEN + cur.template.slice(end)).slice(0, PROMPT_TEMPLATE_MAX)
+    const next = (base.slice(0, pos) + PROMPT_NODE_TOKEN + base.slice(end)).slice(0, PROMPT_TEMPLATE_MAX)
     update(id, { template: next })
     requestAnimationFrame(() => {
       if (!el) return
