@@ -2330,3 +2330,59 @@ test('提问框：输入多行自动长高，可拖拽手柄调整并记住高�
   await page.getByTestId('chat-input').press('Enter')
   await expect(page.getByTestId('msg-user')).toContainText('回车发送')
 })
+
+test('搜索：命中消息时停在那一行，不落在对话末尾', { tag: ['@F-33'] }, async ({ page }) => {
+  const msgs = []
+  for (let i = 0; i < 14; i++) {
+    msgs.push({ role: 'user', id: 'u' + i, text: `第 ${i} 个问题：这一条写长一点，把对话撑到可以滚动。` })
+    msgs.push({ role: 'ai', id: 'a' + i, text: i === 2 ? '这里出现 定位词 这个词。' : `第 ${i} 个回答：继续展开细节，让消息区足够长。` })
+  }
+  const otherMsgs = []
+  for (let i = 0; i < 14; i++) {
+    otherMsgs.push({ role: 'user', id: 'v' + i, text: `另一条对话的第 ${i} 个问题，同样写长一点以便滚动。` })
+    otherMsgs.push({ role: 'ai', id: 'w' + i, text: `另一条对话的第 ${i} 个回答：也展开一些细节。` })
+  }
+  const state = {
+    version: 1,
+    outline: [
+      { id: 'a', name: '长对话', children: [], messages: msgs },
+      { id: 'b', name: '另一个对话', children: [], messages: otherMsgs },
+    ],
+    openTabs: ['a', 'b'],
+    panes: [{ id: 'pane-1', tabId: 'b' }],
+    activePaneId: 'pane-1',
+    splitRatio: 50,
+  }
+  await seed(page, { state })
+  await page.goto('/')
+
+  // 在长对话里翻到末尾
+  await node(page, '长对话').click()
+  await page.getByTestId('messages').evaluate(el => { el.scrollTop = el.scrollHeight })
+  await expect.poll(() => page.getByTestId('messages').evaluate(el => Math.round(el.scrollTop))).toBeGreaterThan(300)
+
+  // 切到另一条对话：从开头显示，不继承上一个标签的末尾位置
+  await node(page, '另一个对话').click()
+  await expect.poll(() => page.getByTestId('messages').evaluate(el => el.scrollTop)).toBe(0)
+
+  // 对话命中：点开后那条消息就在可视区里
+  await page.getByTestId('search-input').fill('定位词')
+  await page.locator('[data-testid="search-result"][data-result-type="message"]').first().click()
+  await expect(page.getByTestId('pane-title')).toContainText('长对话')
+  await expect.poll(() => page.evaluate(() => {
+    const el = document.querySelector('[data-msg-id][data-focus="true"]')
+    const c = document.querySelector('[data-testid="messages"]')
+    if (!el || !c) return 'missing'
+    const cr = c.getBoundingClientRect(), er = el.getBoundingClientRect()
+    return (er.top >= cr.top - 2 && er.bottom <= cr.bottom + 2) ? 'inside' : 'outside:' + Math.round(er.top - cr.top)
+  }), { timeout: 1400 }).toBe('inside')
+  // 不是停在末尾
+  expect(await page.getByTestId('messages').evaluate(el => el.scrollTop + el.clientHeight >= el.scrollHeight - 2)).toBe(false)
+
+  // 节点名命中：从对话开头显示
+  await page.getByTestId('messages').evaluate(el => { el.scrollTop = el.scrollHeight })
+  await page.getByTestId('search-input').fill('另一个对话')
+  await page.locator('[data-testid="search-result"][data-result-type="node"]').first().click()
+  await expect(page.getByTestId('pane-title')).toContainText('另一个对话')
+  await expect.poll(() => page.getByTestId('messages').evaluate(el => el.scrollTop)).toBe(0)
+})

@@ -2786,14 +2786,12 @@ function applySavedState(saved) {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  // 聊天记录命中后滚动到那条消息；1.6 秒后取消高亮
+  // 命中后由 PaneView 自己把那条消息滚到中间（分屏时也不会滚错标签）；这里只负责 1.6 秒后取消描边
   useEffect(() => {
     if (!focusMsg) return
-    const el = document.querySelector(`[data-msg-id="${focusMsg.id}"]`)
-    if (el) el.scrollIntoView({ block: 'center' })
     const timer = setTimeout(() => setFocusMsg(null), 1600)
     return () => clearTimeout(timer)
-  }, [focusMsg, panes])
+  }, [focusMsg])
 
   function toggleCollapse(nodeId) {
     setCollapsedIds(prev => prev.includes(nodeId) ? prev.filter(id => id !== nodeId) : [...prev, nodeId])
@@ -3779,6 +3777,27 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const taRef = useRef(null)
+  const messagesRef = useRef(null)
+
+  // 搜索命中：把这条消息滚到可视区中间。刚切标签时内容还在渲染，多试几帧
+  useEffect(() => {
+    if (!focusMsgId) return
+    let raf = 0
+    let tries = 0
+    const tick = () => {
+      const c = messagesRef.current
+      const el = c && c.querySelector(`[data-msg-id="${CSS.escape(String(focusMsgId))}"]`)
+      if (c && el) {
+        const cr = c.getBoundingClientRect()
+        const er = el.getBoundingClientRect()
+        c.scrollTop += (er.top - cr.top) - Math.max(0, (c.clientHeight - er.height) / 2)
+        return
+      }
+      if (tries++ < 20) raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [focusMsgId, pane.tabId])
 
   // 上限跟着窗口走：小窗口里别把消息区挤没
   function inputMaxHeight() {
@@ -3870,7 +3889,7 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
       </div>
 
       {/* 消息区 */}
-      <div data-testid="messages" style={{ flex: 1, padding: '16px', overflowY: 'auto' }}>
+      <div ref={messagesRef} key={pane.tabId || 'empty'} data-testid="messages" style={{ flex: 1, padding: '16px', overflowY: 'auto' }}>
         {!pane.tabId ? (
           <div style={{ textAlign: 'center', color: '#9ca3af', fontSize: '14px', marginTop: '60px' }}>从左侧大纲选择节点</div>
         ) : messages.length === 0 ? (
