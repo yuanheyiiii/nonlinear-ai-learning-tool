@@ -10,6 +10,11 @@ const STORAGE_VERSION = 1
 
 // 侧边栏宽度约束：太窄放不下树形缩进，太宽会把对话区挤没
 const SIDEBAR_DEFAULT = 280
+
+// 提问框高度：0 表示纯自动（从一行起步），手动拖过就记住像素值
+const INPUT_HEIGHT_KEY = 'nonlinear-input-height-v1'
+const INPUT_MIN_H = 36
+const INPUT_MAX_H = 240
 const SIDEBAR_MIN = 200
 const SIDEBAR_MAX = 560
 const SIDEBAR_COLLAPSED = 32
@@ -96,6 +101,9 @@ const GLOBAL_CSS = `
 .hl-term[data-color="blue"]{background:#bfdbfe;color:#1e3a8a}
 .hl-term[data-color="pink"]{background:#fbcfe8;color:#9d174d}
 .hl-term[data-color="green"]{background:#bbf7d0;color:#14532d}
+.input-grip{background:#d1d5db;transition:background .12s ease}
+[data-testid="input-resize"]:hover .input-grip{background:#9ca3af}
+[data-testid="input-resize"]:active .input-grip{background:#2563eb}
 .outline-more{opacity:0;transition:opacity .12s ease}
 .outline-row:hover .outline-more,.outline-more:focus-visible{opacity:.75}
 .outline-more:hover{opacity:1!important;background:#e5e7eb}
@@ -2089,6 +2097,21 @@ export default function Home() {
   const [welcome, setWelcome] = useState(true)
   const [welcomeInput, setWelcomeInput] = useState('')
   const [splitRatio, setSplitRatio] = useState(50)
+  // 提问框：手动拖过的高度，两个分屏共用；0 = 纯自动
+  const [inputHeight, setInputHeight] = useState(0)
+
+  useEffect(() => {
+    try {
+      const saved = parseInt(localStorage.getItem(INPUT_HEIGHT_KEY) || '', 10)
+      if (Number.isFinite(saved) && saved > 0) setInputHeight(Math.min(Math.max(saved, INPUT_MIN_H), INPUT_MAX_H))
+    } catch {}
+  }, [])
+
+  function changeInputHeight(h) {
+    const next = Math.min(Math.max(Math.round(h), INPUT_MIN_H), INPUT_MAX_H)
+    setInputHeight(next)
+    try { localStorage.setItem(INPUT_HEIGHT_KEY, String(next)) } catch {}
+  }
 
   // ===== 大纲侧边栏：宽度可拖拽、可折叠 =====
   const [outlineWidth, setOutlineWidth] = useState(SIDEBAR_DEFAULT)
@@ -3360,6 +3383,8 @@ function applySavedState(saved) {
               prompts={prompts}
               onOpenPrompts={() => setShowPrompts(true)}
               branchPlan={pane.tabId ? branchMemoryPlan(outline, pane.tabId) : null}
+              inputHeight={inputHeight}
+              onInputHeightChange={changeInputHeight}
             />
           ))}
 
@@ -3750,9 +3775,48 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions }) {
 /* ============================================================
    Pane 组件（每个对话流）
    ============================================================ */
-function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onTermContextMenu, onTermDoubleClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, prompts = [], onOpenPrompts, branchPlan = null }) {
+function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onTermContextMenu, onTermDoubleClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, prompts = [], onOpenPrompts, branchPlan = null, inputHeight = 0, onInputHeightChange }) {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
+  const taRef = useRef(null)
+
+  // 上限跟着窗口走：小窗口里别把消息区挤没
+  function inputMaxHeight() {
+    const h = typeof window === 'undefined' ? INPUT_MAX_H : window.innerHeight * 0.4
+    return Math.max(120, Math.min(INPUT_MAX_H, h))
+  }
+
+  // 自动增高：内容多长就多高，超过上限改为框内滚动；手动拖过的高度是下限
+  useEffect(() => {
+    const el = taRef.current
+    if (!el) return
+    const max = inputMaxHeight()
+    el.style.height = 'auto'
+    const auto = el.scrollHeight + 2
+    const next = Math.min(Math.max(auto, inputHeight || 0), max)
+    el.style.height = next + 'px'
+    el.style.overflowY = auto > max ? 'auto' : 'hidden'
+  }, [input, inputHeight, pane.tabId])
+
+  // 拖输入区上边缘改高度：往上拖变高
+  function startInputResize(e) {
+    e.preventDefault()
+    e.stopPropagation()
+    const el = taRef.current
+    if (!el) return
+    const startY = e.clientY
+    const startH = el.getBoundingClientRect().height
+    const max = inputMaxHeight()
+    function onMove(ev) {
+      if (onInputHeightChange) onInputHeightChange(Math.min(startH + (startY - ev.clientY), max))
+    }
+    function onUp() {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
 
   // 支线记忆摘要：告诉用户这次带了哪些上级节点、其中几条是压缩过的
   const memoryParts = []
@@ -3846,7 +3910,16 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
 
       {/* 输入框 */}
       {pane.tabId && (
-        <div style={{ borderTop: '1px solid #e5e7eb', padding: '12px', backgroundColor: 'white', flexShrink: 0 }}>
+        <div style={{ borderTop: '1px solid #e5e7eb', padding: '12px', backgroundColor: 'white', flexShrink: 0, position: 'relative' }}>
+          {/* 拖上边缘改高度 */}
+          <div data-testid="input-resize" title="拖动调整输入框高度" onPointerDown={startInputResize}
+            style={{
+              position: 'absolute', left: 0, right: 0, top: '-5px', height: '10px',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              cursor: 'ns-resize', touchAction: 'none',
+            }}>
+            <span className="input-grip" style={{ width: '40px', height: '3px', borderRadius: '999px' }} />
+          </div>
           {memoryParts.length > 0 && (
             <div data-testid="branch-memory" data-memory-items={branchPlan.items.length}
               title="提问时会把这些上级节点的内容一并交给模型，长对话已经压成要点"
@@ -3883,15 +3956,17 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
                 color: '#6b7280', fontSize: '14px', cursor: 'pointer'
               }}>＋</button>
           </div>
-          <div style={{ display: 'flex', gap: '6px' }}>
-            <input type="text" data-testid="chat-input" value={input}
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-end' }}>
+            <textarea ref={taRef} data-testid="chat-input" value={input} rows={1}
               onChange={e => setInput(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend() } }}
+              onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); handleSend() } }}
               disabled={sending}
               placeholder={hasKey ? `在"${nodeName}"中提问... ↩` : '请先配置 API Key'}
               style={{
-                flex: 1, border: '1px solid #d1d5db', borderRadius: '8px', padding: '8px 12px',
-                fontSize: '13px', outline: 'none', backgroundColor: sending ? '#f3f4f6' : 'white', color: '#1f2937'
+                flex: 1, minWidth: 0, border: '1px solid #d1d5db', borderRadius: '8px', padding: '8px 12px',
+                fontSize: '13px', lineHeight: 1.6, outline: 'none', resize: 'none', fontFamily: 'inherit',
+                minHeight: INPUT_MIN_H, overflowY: 'hidden',
+                backgroundColor: sending ? '#f3f4f6' : 'white', color: '#1f2937'
               }} />
             <button data-testid="send" onClick={handleSend} disabled={sending} style={{
               backgroundColor: sending ? '#9ca3af' : '#2563eb', color: 'white',

@@ -2272,3 +2272,61 @@ test('大纲：节点右侧的 ⋯ 按钮打开操作菜单', { tag: ['@F-58'] }
   await node(page, '根话题').click({ button: 'right' })
   await expect(page.getByTestId('menu-rename')).toBeVisible()
 })
+
+// ---------------------------------------------------------------- 提问框高度
+test('提问框：输入多行自动长高，可拖拽手柄调整并记住高度', { tag: ['@F-59'] }, async ({ page }) => {
+  const state = {
+    version: 1,
+    outline: [{ id: 'a', name: '根话题', children: [], messages: [{ role: 'ai', text: '先聊点什么。' }] }],
+    openTabs: ['a'],
+    panes: [{ id: 'pane-1', tabId: 'a' }],
+    activePaneId: 'pane-1',
+    splitRatio: 50,
+  }
+  await seed(page, { state })
+  await mockChat(page, ['收到。'])
+  await page.goto('/')
+
+  const ta = page.getByTestId('chat-input')
+  // 多行输入框（textarea），不是单行 input
+  expect(await ta.evaluate(el => el.tagName)).toBe('TEXTAREA')
+
+  const base = (await ta.boundingBox()).height
+  // 自动增高：内容变多就变高
+  await ta.fill('这是很长的一句提问。'.repeat(20))
+  await expect.poll(async () => (await ta.boundingBox()).height).toBeGreaterThan(base + 20)
+  // 删空后回落到单行
+  await ta.fill('')
+  await expect.poll(async () => (await ta.boundingBox()).height).toBeLessThan(base + 3)
+
+  // Shift+Enter 换行不发出去
+  await ta.fill('第一行')
+  await ta.press('Shift+Enter')
+  await ta.type('第二行')
+  expect(await ta.inputValue()).toContain('\n')
+  await expect(page.getByTestId('msg-user')).toHaveCount(0)
+
+  // 拖动手柄向上：输入框变高
+  const handle = page.getByTestId('input-resize')
+  const hb = await handle.boundingBox()
+  const before = (await ta.boundingBox()).height
+  await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(hb.x + hb.width / 2, hb.y - 70, { steps: 8 })
+  await page.mouse.up()
+  const dragged = (await ta.boundingBox()).height
+  expect(dragged).toBeGreaterThan(before + 40)
+  await ta.fill('')
+  await expect.poll(async () => (await ta.boundingBox()).height).toBeGreaterThan(dragged - 4)
+
+  // 记住高度：刷新后还是拖过的高度
+  await page.reload()
+  await expect(page.getByTestId('chat-input')).toBeVisible()
+  const afterReload = (await page.getByTestId('chat-input').boundingBox()).height
+  expect(afterReload).toBeGreaterThan(dragged - 6)
+
+  // Enter 发送仍然可用
+  await page.getByTestId('chat-input').fill('回车发送')
+  await page.getByTestId('chat-input').press('Enter')
+  await expect(page.getByTestId('msg-user')).toContainText('回车发送')
+})
