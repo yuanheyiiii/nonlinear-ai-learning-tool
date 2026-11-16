@@ -1,4 +1,8 @@
+import { guardEndpoint, parseAllowedHosts } from '../../../lib/endpoint-guard.mjs'
+
 export const runtime = 'nodejs'
+// 流式回答可能比默认时限长；Vercel Hobby 最多 60s，其它平台会忽略这个值
+export const maxDuration = 60
 
 const DEFAULT_BASE_URL = 'https://api.deepseek.com/v1'
 const DEFAULT_MODEL = 'deepseek-chat'
@@ -38,6 +42,14 @@ export async function POST(request) {
     } catch (err) {
       return Response.json({ error: err.message }, { status: 400 })
     }
+    // 共享托管平台上，这个接口对任何人是开放的：只允许 https + 白名单，挡住 SSRF 与免费代理
+    const restricted = process.env.VERCEL === '1' || process.env.RESTRICT_ENDPOINT === '1'
+    try {
+      guardEndpoint(endpoint, { restricted, allowedHosts: parseAllowedHosts(process.env.ALLOWED_BASE_HOSTS) })
+    } catch (err) {
+      return Response.json({ error: err.message }, { status: 400 })
+    }
+
     // 本地模型（Ollama 等）通常不需要 Key；远程服务缺少 Key 直接拒绝
     const host = new URL(endpoint).hostname
     const isLocal = ['localhost', '127.0.0.1', '::1', '0.0.0.0'].includes(host)

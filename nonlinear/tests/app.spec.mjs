@@ -2505,3 +2505,27 @@ test('附件：图片走本机 OCR，跑不起来时给出提示', { tag: ['@F-6
   await page.getByTestId('chat-input').press('Enter')
   await expect(page.getByTestId('msg-user')).toContainText('还是接着聊')
 })
+
+// ---------------------------------------------------------------- 部署安全
+test('公网部署：接口地址被限制在白名单与 https', { tag: ['@F-62'] }, async () => {
+  const { guardEndpoint, isPrivateOrReservedHost, parseAllowedHosts } = await import('../lib/endpoint-guard.mjs')
+
+  // 共享托管平台：只放行 https + 白名单
+  expect(() => guardEndpoint('http://api.deepseek.com/v1/chat/completions', { restricted: true })).toThrow(/https/)
+  expect(() => guardEndpoint('https://169.254.169.254/latest/meta-data', { restricted: true })).toThrow(/内网或本机/)
+  expect(() => guardEndpoint('https://127.0.0.1/v1/chat/completions', { restricted: true })).toThrow(/内网或本机/)
+  expect(() => guardEndpoint('https://evil.example.com/v1/chat/completions', { restricted: true })).toThrow(/允许列表/)
+  expect(() => guardEndpoint('https://api.deepseek.com/v1/chat/completions', { restricted: true })).not.toThrow()
+  // 白名单可追加自建网关
+  expect(() => guardEndpoint('https://gw.example.com/v1/chat/completions', { restricted: true, allowedHosts: parseAllowedHosts('api.deepseek.com, gw.example.com') })).not.toThrow()
+
+  // 本地/自建部署不收紧：局域网 Ollama 照常可用
+  expect(() => guardEndpoint('http://127.0.0.1:11434/v1/chat/completions', { restricted: false })).not.toThrow()
+  expect(() => guardEndpoint('http://192.168.1.20:11434/v1/chat/completions', { restricted: false })).not.toThrow()
+
+  // 私有与保留地址识别
+  for (const h of ['localhost', '127.0.0.1', '10.0.0.5', '172.20.1.1', '192.168.0.2', '169.254.169.254', '[::1]', 'nas.local']) {
+    expect(isPrivateOrReservedHost(h), h).toBe(true)
+  }
+  expect(isPrivateOrReservedHost('api.deepseek.com')).toBe(false)
+})

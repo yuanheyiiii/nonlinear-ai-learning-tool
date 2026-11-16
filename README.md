@@ -66,7 +66,7 @@ npm run dev -- -p 3001
 
 ```bash
 cd nonlinear
-npm test               # 功能清单校验 + 66 条端到端测试（约 60 秒）
+npm test               # 功能清单校验 + 67 条端到端测试（约 60 秒）
 npm run test:features  # 只校验「功能清单 ↔ 测试标签」是否一一对应
 npm run test:only      # 只跑测试
 npm run test:headed    # 带界面，能看见每一步操作
@@ -75,7 +75,7 @@ npm run test:ui        # Playwright 交互式调试面板
 
 ### 功能有编号，测试必须绑上
 
-[docs/功能规格.md](docs/功能规格.md) 是功能的**单一事实来源**，当前登记 57 项功能，每项有唯一编号 `F-xx`。
+[docs/功能规格.md](docs/功能规格.md) 是功能的**单一事实来源**，当前登记 58 项功能，每项有唯一编号 `F-xx`。
 
 测试用标签绑定功能：
 
@@ -150,4 +150,4 @@ test('大纲：长按拖拽把节点改为子节点', { tag: ['@F-09'] }, async 
 8. 知识图谱接入真实来源链接（复用 `Threadscape-share/app/api/sources`）。
 9. 支持导出大纲与对话（也可作为本机存档的备份/迁移手段）。
 
-> 若将来要公网部署，把 `nonlinear` 改成服务端持钥（参考 `Threadscape-share`），避免任何人拿你的站点免费转发请求。
+> 公网部署（Vercel 等共享托管平台）时，`/api/chat` 会自动收紧：接口地址必须是 https、不能指向内网/环回/云元数据，域名要在白名单里（默认 `api.deepseek.com`，可用 `ALLOWED_BASE_HOSTS` 追加）。本地与自建 Docker 不受影响，仍可连局域网 Ollama。若要让所有人共用你的额度，才需要改成服务端持钥。
