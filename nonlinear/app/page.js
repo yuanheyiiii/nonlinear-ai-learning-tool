@@ -20,6 +20,8 @@ const SIDEBAR_MAX = 560
 const SIDEBAR_COLLAPSED = 32
 
 // 快捷提问：提示词库存在本地，所有窗口共用一份；模板里的占位发送时换成当前节点名
+const ACCEPT_FILES = '.txt,.md,.markdown,.csv,.tsv,.json,.js,.jsx,.ts,.tsx,.py,.java,.c,.h,.cpp,.hpp,.go,.rs,.rb,.php,.html,.htm,.css,.scss,.xml,.yaml,.yml,.toml,.ini,.log,.sql,.sh,.bash,.pdf,.docx,.png,.jpg,.jpeg,.webp,.bmp'
+
 const PROMPT_STORAGE_KEY = 'nonlinear-prompts-v1'
 const PROMPT_NODE_TOKEN = '{{节点}}'
 const PROMPT_TITLE_MAX = 8
@@ -2860,13 +2862,18 @@ function applySavedState(saved) {
     ]
   }, [outline])
 
-  function startFreeChat(text) {
+  function startFreeChat(text, attachment = null) {
     const raw = (text || '').trim()
-    if (!raw) return
+    const att = attachment && typeof attachment.text === 'string' && attachment.text
+      ? { name: String(attachment.name || '附件'), text: attachment.text }
+      : null
+    // 只丢文件不写字也允许，和节点对话里一致
+    const body = raw || (att ? `读一下附件《${att.name}》，先概括要点，再讲讲可以怎么拆成学习支线。` : '')
+    if (!body) return
     if (!apiKey && llmConfig.provider !== 'ollama') { setShowSettings(true); return }
 
     // 标题取第一行有内容的文字，去掉 Markdown 记号，太长就截断
-    const firstLine = raw.split('\n').map(l => l.replace(/^[#>*\-\s]+/, '').trim()).find(Boolean) || '新对话'
+    const firstLine = body.split('\n').map(l => l.replace(/^[#>*\-\s]+/, '').trim()).find(Boolean) || '新对话'
     const title = firstLine.length > 18 ? firstLine.slice(0, 18) + '…' : firstLine
     const name = generateUniqueName(outline, title)
     const newId = 'n-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6)
@@ -2877,7 +2884,7 @@ function applySavedState(saved) {
     openInPane(newId)
     setWelcome(false)
     setWelcomeInput('')
-    sendMessage(newId, raw)
+    sendMessage(newId, body, att)
   }
 
   // ===== 🤖 发送消息（流式） =====
@@ -3729,18 +3736,81 @@ function applySavedState(saved) {
   )
 }
 
+/** 附件解析：节点对话与欢迎页共用，解析全在这台机器上完成 */
+function useAttachment() {
+  const [attach, setAttach] = useState(null)
+  const fileRef = useRef(null)
+
+  async function pickFile(e) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setAttach({ status: 'parsing', name: file.name, label: '正在读取…', progress: 0 })
+    try {
+      const { extractFile } = await import('../lib/extract-text.js')
+      const res = await extractFile(file, p => {
+        setAttach(a => {
+          if (!a || a.status !== 'parsing') return a
+          const label = p.stage === 'pdf' ? `正在读取第 ${p.done}/${p.total} 页…` : (p.label || a.label)
+          const progress = p.stage === 'pdf' ? Math.round((p.done / Math.max(1, p.total)) * 100) : (p.progress ?? a.progress)
+          return { ...a, label, progress }
+        })
+      })
+      setAttach({
+        status: 'ready', name: file.name, text: res.text, chars: res.text.length,
+        truncated: res.truncated, warning: res.warning || '', pages: res.pages || 0,
+      })
+    } catch (err) {
+      setAttach({ status: 'error', name: file.name, message: err?.message || '这个文件没能解析出文字' })
+    }
+  }
+
+  return { attach, setAttach, fileRef, pickFile }
+}
+
+/** 附件条：解析中显示进度，失败给出原因，成功后显示字数/页数/截断提示 */
+function AttachmentBar({ attach, onRemove }) {
+  if (!attach) return null
+  return (
+    <div data-testid="attachment-bar" data-attach-status={attach.status}
+      style={{
+        display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px',
+        padding: '5px 9px', borderRadius: '6px', fontSize: '11px', lineHeight: 1.6,
+        backgroundColor: attach.status === 'error' ? '#fef2f2' : attach.status === 'parsing' ? '#f9fafb' : '#f0f9ff',
+        border: `1px solid ${attach.status === 'error' ? '#fecaca' : attach.status === 'parsing' ? '#e5e7eb' : '#bae6fd'}`,
+        color: attach.status === 'error' ? '#b91c1c' : attach.status === 'parsing' ? '#6b7280' : '#0369a1',
+      }}>
+      <span style={{ flexShrink: 0 }}>📎</span>
+      <span data-testid="attachment-name" style={{ fontWeight: 600, maxWidth: '40%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{attach.name}</span>
+      <span data-testid="attachment-meta" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        {attach.status === 'parsing'
+          ? `${attach.label}${attach.progress ? ` ${attach.progress}%` : ''}`
+          : attach.status === 'error'
+            ? attach.message
+            : `${attach.chars.toLocaleString('zh-CN')} 字${attach.pages > 1 ? ` · ${attach.pages} 页` : ''}${attach.truncated ? ' · 已截断到上限' : ''}${attach.warning ? ` · ${attach.warning}` : ''}`}
+      </span>
+      {attach.status !== 'parsing' && (
+        <button type="button" data-testid="attachment-remove" onClick={onRemove} title="移除附件"
+          style={{ flexShrink: 0, border: 'none', background: 'transparent', cursor: 'pointer', color: 'inherit', opacity: 0.6, fontSize: '13px', padding: '0 2px', lineHeight: 1 }}>×</button>
+      )}
+    </div>
+  )
+}
+
 /* ============================================================
    欢迎页：不绑定节点，直接开一段自由对话
    ============================================================ */
 function WelcomePanel({ value, onChange, onSend, hasKey, suggestions }) {
   const inputRef = useRef(null)
-  const canSend = !!value.trim()
+  const { attach, setAttach, fileRef, pickFile } = useAttachment()
+  const ready = attach && attach.status === 'ready' ? attach : null
+  const canSend = !!value.trim() || !!ready
 
   useEffect(() => { inputRef.current?.focus() }, [])
 
   function submit() {
     if (!canSend) return
-    onSend(value)
+    onSend(value, ready ? { name: ready.name, text: ready.text } : null)
   }
 
   return (
@@ -3768,11 +3838,29 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions }) {
       <div style={{ padding: '0 24px 22px', display: 'flex', justifyContent: 'center', flexShrink: 0 }}>
         <div style={{
           width: '100%', maxWidth: '760px', border: '1px solid #e5e7eb', borderRadius: '18px',
-          backgroundColor: 'white', boxShadow: '0 10px 28px rgba(15,23,42,0.07)', padding: '12px 14px'
+          backgroundColor: 'white', boxShadow: '0 10px 28px rgba(15,23,42,0.07)', padding: '10px 14px 12px'
         }}>
+          <input ref={fileRef} type="file" data-testid="file-input" onChange={pickFile} style={{ display: 'none' }} accept={ACCEPT_FILES} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+            <button type="button" data-testid="welcome-attach" onClick={() => fileRef.current?.click()}
+              disabled={attach?.status === 'parsing'}
+              title="添加文件（txt / md / pdf / docx / 图片）"
+              style={{
+                flexShrink: 0, width: '24px', height: '24px', lineHeight: 1, borderRadius: '999px', padding: 0,
+                border: '1px solid #e5e7eb',
+                backgroundColor: attach?.status === 'parsing' ? '#f3f4f6' : 'white',
+                color: attach?.status === 'parsing' ? '#9ca3af' : '#4b5563',
+                cursor: attach?.status === 'parsing' ? 'default' : 'pointer', fontSize: '13px',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+              }}>📎</button>
+            <span style={{ fontSize: '11px', color: '#9ca3af', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {ready ? '不写字也能直接发，问题会自动补上' : attach?.status === 'parsing' ? '正在解析…' : ''}
+            </span>
+          </div>
+          <AttachmentBar attach={attach} onRemove={() => setAttach(null)} />
           <textarea ref={inputRef} data-testid="welcome-input" rows={2} value={value}
             onChange={e => onChange(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() } }}
+            onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }}
             placeholder={hasKey ? '输入你的问题，Enter 发送…' : '先配置模型 API Key，再开始对话'}
             style={{
               width: '100%', boxSizing: 'border-box', border: 'none', outline: 'none', resize: 'none',
@@ -3799,35 +3887,10 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions }) {
 function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onTermContextMenu, onTermDoubleClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, focusKeyword = '', prompts = [], onOpenPrompts, branchPlan = null, inputHeight = 0, onInputHeightChange }) {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
-  // 待发送的附件：parsing（解析中）/ ready（可发）/ error（读了但失败）
-  const [attach, setAttach] = useState(null)
+  // 待发送的附件：与欢迎页共用同一套解析逻辑
+  const { attach, setAttach, fileRef, pickFile } = useAttachment()
   const taRef = useRef(null)
   const messagesRef = useRef(null)
-  const fileRef = useRef(null)
-
-  async function pickFile(e) {
-    const file = e.target.files?.[0]
-    e.target.value = ''
-    if (!file) return
-    setAttach({ status: 'parsing', name: file.name, label: '正在读取…', progress: 0 })
-    try {
-      const { extractFile } = await import('../lib/extract-text.js')
-      const res = await extractFile(file, p => {
-        setAttach(a => {
-          if (!a || a.status !== 'parsing') return a
-          const label = p.stage === 'pdf' ? `正在读取第 ${p.done}/${p.total} 页…` : (p.label || a.label)
-          const progress = p.stage === 'pdf' ? Math.round((p.done / Math.max(1, p.total)) * 100) : (p.progress ?? a.progress)
-          return { ...a, label, progress }
-        })
-      })
-      setAttach({
-        status: 'ready', name: file.name, text: res.text, chars: res.text.length,
-        truncated: res.truncated, warning: res.warning || '', pages: res.pages || 0,
-      })
-    } catch (err) {
-      setAttach({ status: 'error', name: file.name, message: err?.message || '这个文件没能解析出文字' })
-    }
-  }
 
   // 搜索命中：让命中的那一行落在消息区上方三分之一处（长回答里命中词通常在中间，所以按词定位，不按消息顶部）
   useEffect(() => {
@@ -4029,7 +4092,7 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
             overflowX: 'auto', paddingBottom: '2px'
           }}>
             <input ref={fileRef} type="file" data-testid="file-input" onChange={pickFile} style={{ display: 'none' }}
-              accept=".txt,.md,.markdown,.csv,.tsv,.json,.js,.jsx,.ts,.tsx,.py,.java,.c,.h,.cpp,.hpp,.go,.rs,.rb,.php,.html,.htm,.css,.scss,.xml,.yaml,.yml,.toml,.ini,.log,.sql,.sh,.bash,.pdf,.docx,.png,.jpg,.jpeg,.webp,.bmp" />
+              accept={ACCEPT_FILES} />
             <button type="button" data-testid="attach-button" onClick={() => fileRef.current?.click()}
               disabled={sending || attach?.status === 'parsing'}
               title="添加文件（txt / md / pdf / docx / 图片）"
@@ -4060,30 +4123,7 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
                 color: '#6b7280', fontSize: '14px', cursor: 'pointer'
               }}>＋</button>
           </div>
-          {attach && (
-            <div data-testid="attachment-bar" data-attach-status={attach.status}
-              style={{
-                display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px',
-                padding: '5px 9px', borderRadius: '6px', fontSize: '11px', lineHeight: 1.6,
-                backgroundColor: attach.status === 'error' ? '#fef2f2' : attach.status === 'parsing' ? '#f9fafb' : '#f0f9ff',
-                border: `1px solid ${attach.status === 'error' ? '#fecaca' : attach.status === 'parsing' ? '#e5e7eb' : '#bae6fd'}`,
-                color: attach.status === 'error' ? '#b91c1c' : attach.status === 'parsing' ? '#6b7280' : '#0369a1',
-              }}>
-              <span style={{ flexShrink: 0 }}>📎</span>
-              <span data-testid="attachment-name" style={{ fontWeight: 600, maxWidth: '40%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{attach.name}</span>
-              <span data-testid="attachment-meta" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {attach.status === 'parsing'
-                  ? `${attach.label}${attach.progress ? ` ${attach.progress}%` : ''}`
-                  : attach.status === 'error'
-                    ? attach.message
-                    : `${attach.chars.toLocaleString('zh-CN')} 字${attach.pages > 1 ? ` · ${attach.pages} 页` : ''}${attach.truncated ? ' · 已截断到上限' : ''}${attach.warning ? ` · ${attach.warning}` : ''}`}
-              </span>
-              {attach.status !== 'parsing' && (
-                <button type="button" data-testid="attachment-remove" onClick={() => setAttach(null)} title="移除附件"
-                  style={{ flexShrink: 0, border: 'none', background: 'transparent', cursor: 'pointer', color: 'inherit', opacity: 0.6, fontSize: '13px', padding: '0 2px', lineHeight: 1 }}>×</button>
-              )}
-            </div>
-          )}
+          <AttachmentBar attach={attach} onRemove={() => setAttach(null)} />
           <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-end' }}>
             <textarea ref={taRef} data-testid="chat-input" value={input} rows={1}
               onChange={e => setInput(e.target.value)}

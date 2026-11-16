@@ -165,6 +165,22 @@ test('自由对话：欢迎页直接开聊，并自动生成一个根节点', { 
   await expect(node(page, '我想从头理解贝叶斯优化')).toHaveCount(1)
 })
 
+test('自由对话：拼音选词时的回车不会误发', { tag: ['@F-39'] }, async ({ page }) => {
+  await seed(page, { state: null })
+  const requests = await mockChat(page, ['不该发出去'])
+  await page.goto('/')
+
+  const input = page.getByTestId('welcome-input')
+  await input.fill('beiyesi')
+  // 输入法合成态（拼音还没上屏）时按回车：不应发送
+  await input.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing: true })))
+  await page.waitForTimeout(400)
+
+  await expect(page.getByTestId('welcome')).toBeVisible()
+  await expect(input).toHaveValue('beiyesi')
+  expect(requests.length).toBe(0)
+})
+
 test('设置 Key：保存后写入 localStorage 并显示已配置', { tag: ['@F-02'] }, async ({ page }) => {
   await page.goto('/')
   await page.getByTestId('key-input').fill('sk-abc123')
@@ -1932,6 +1948,8 @@ test('提示词库：自定义模板跨窗口复用，发送时替换节点名',
   await tplInput.fill('用三步解释')
   await page.getByTestId('prompt-insert-node').last().click()
   await expect(tplInput).toHaveValue('用三步解释{{节点}}')
+  // 等插入节点名后的重渲染落定再改写；否则受控组件的回写会打断 fill 的全选，变成末尾追加
+  await page.waitForTimeout(150)
   await tplInput.fill('用三步解释{{节点}}。')
   await expect(tplInput).toHaveValue('用三步解释{{节点}}。')
 
@@ -2491,6 +2509,34 @@ test('附件：txt / docx / pdf 解析成文本，随提问发给模型', { tag:
   expect(userMsg.content).toContain('解释这份文件')
   expect(userMsg.content).toContain('【附件：sample.pdf】')
   expect(userMsg.content).toContain('Attachment keyword lives here')
+})
+
+test('附件：欢迎页能直接上传文件，作为第一个问题发出去', { tag: ['@F-60'] }, async ({ page }) => {
+  await seed(page, { state: null })
+  const requests = await mockChat(page, ['读完了。'])
+  await page.goto('/')
+
+  // 空大纲的欢迎页同样有回形针，不必先建节点
+  await expect(page.getByTestId('welcome')).toBeVisible()
+  await expect(page.getByTestId('welcome-attach')).toBeVisible()
+  await expect(page.getByTestId('tab')).toHaveCount(0)
+
+  const bar = page.getByTestId('attachment-bar')
+  await page.getByTestId('file-input').setInputFiles('tests/fixtures/sample.txt')
+  await expect(bar).toHaveAttribute('data-attach-status', 'ready')
+  await expect(page.getByTestId('attachment-name')).toHaveText('sample.txt')
+
+  // 只选文件不写字：自动追一句提问，并在根部建出节点
+  await page.getByTestId('welcome-send').click()
+  await expect(page.getByTestId('welcome')).toBeHidden()
+  await expect(page.getByTestId('tab')).toHaveCount(1)
+  await expect(page.getByTestId('msg-attachment')).toHaveAttribute('data-attachment-name', 'sample.txt')
+
+  expect(requests.length).toBe(1)
+  const userMsg = requests[0].messages.filter(m => m.role === 'user').pop()
+  expect(userMsg.content).toContain('读一下附件《sample.txt》')
+  expect(userMsg.content).toContain('【附件：sample.txt】')
+  expect(userMsg.content).toContain('这是一份附件测试文本')
 })
 
 test('附件：可移除，也能只发文件不写字', { tag: ['@F-60'] }, async ({ page }) => {
