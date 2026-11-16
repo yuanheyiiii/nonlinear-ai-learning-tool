@@ -429,6 +429,24 @@ function searchOutline(nodes, query, limit = 80) {
   return results
 }
 
+// 在渲染好的消息里找关键词第一处所在的位置：命中词可能藏在很长回答的中间
+function findKeywordRect(root, keyword) {
+  const kw = String(keyword || '').trim().toLowerCase()
+  if (!kw) return null
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  let node
+  while ((node = walker.nextNode())) {
+    const idx = node.nodeValue.toLowerCase().indexOf(kw)
+    if (idx === -1) continue
+    const range = document.createRange()
+    range.setStart(node, idx)
+    range.setEnd(node, idx + kw.length)
+    const rect = range.getBoundingClientRect()
+    if (rect && rect.height > 0) return rect
+  }
+  return null
+}
+
 // 把一段文本按关键词切成命中/未命中片段，便于 <mark> 渲染
 function splitByKeyword(text, kw) {
   const raw = String(text || '')
@@ -2765,7 +2783,7 @@ function applySavedState(saved) {
   function jumpToSearchResult(result) {
     expandAncestors(result.nodeId)
     openInPane(result.nodeId)
-    if (result.msgId) setFocusMsg({ id: result.msgId, ticket: Date.now() })
+    if (result.msgId) setFocusMsg({ id: result.msgId, keyword: searchQuery.trim(), ticket: Date.now() })
     changeSearchQuery('')
     // 结果可能落在很长的树里：把对应行滚进视野
     setTimeout(() => {
@@ -3377,7 +3395,7 @@ function applySavedState(saved) {
               isPaneDropTarget={paneDrag?.active && paneDrag?.overId === pane.id && paneDrag?.dragId !== pane.id}
               onPaneDragStart={handlePaneDragStart}
               hasKey={!!apiKey || llmConfig.provider === 'ollama'}
-              focusMsgId={focusMsg?.id}
+              focusMsgId={focusMsg?.id} focusKeyword={focusMsg?.keyword}
               prompts={prompts}
               onOpenPrompts={() => setShowPrompts(true)}
               branchPlan={pane.tabId ? branchMemoryPlan(outline, pane.tabId) : null}
@@ -3773,13 +3791,13 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions }) {
 /* ============================================================
    Pane 组件（每个对话流）
    ============================================================ */
-function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onTermContextMenu, onTermDoubleClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, prompts = [], onOpenPrompts, branchPlan = null, inputHeight = 0, onInputHeightChange }) {
+function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onTermContextMenu, onTermDoubleClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, focusKeyword = '', prompts = [], onOpenPrompts, branchPlan = null, inputHeight = 0, onInputHeightChange }) {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const taRef = useRef(null)
   const messagesRef = useRef(null)
 
-  // 搜索命中：把这条消息滚到可视区中间。刚切标签时内容还在渲染，多试几帧
+  // 搜索命中：让命中的那一行落在消息区上方三分之一处（长回答里命中词通常在中间，所以按词定位，不按消息顶部）
   useEffect(() => {
     if (!focusMsgId) return
     let raf = 0
@@ -3789,15 +3807,16 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
       const el = c && c.querySelector(`[data-msg-id="${CSS.escape(String(focusMsgId))}"]`)
       if (c && el) {
         const cr = c.getBoundingClientRect()
-        const er = el.getBoundingClientRect()
-        c.scrollTop += (er.top - cr.top) - Math.max(0, (c.clientHeight - er.height) / 2)
+        const hit = findKeywordRect(el, focusKeyword)
+        const top = hit ? hit.top : el.getBoundingClientRect().top
+        c.scrollTop += (top - cr.top) - Math.round(c.clientHeight / 3)
         return
       }
       if (tries++ < 20) raf = requestAnimationFrame(tick)
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [focusMsgId, pane.tabId])
+  }, [focusMsgId, focusKeyword, pane.tabId])
 
   // 上限跟着窗口走：小窗口里别把消息区挤没
   function inputMaxHeight() {

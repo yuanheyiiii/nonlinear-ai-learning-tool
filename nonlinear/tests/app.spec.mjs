@@ -2332,10 +2332,14 @@ test('提问框：输入多行自动长高，可拖拽手柄调整并记住高�
 })
 
 test('搜索：命中消息时停在那一行，不落在对话末尾', { tag: ['@F-33'] }, async ({ page }) => {
+  // 一条很长的回答，命中词藏在中间：按消息顶部定位的话它会被推到视口外
+  const longAnswer = Array.from({ length: 20 }, (_, k) => `第 ${k} 段：这里是一些解释性的长内容，用来把这一条回答撑得很高。`)
+    .map((t, k) => (k === 16 ? '第 16 段：这里出现 定位词 这个词，它藏在一段很长的回答中间。' : t))
+    .join('\n\n')
   const msgs = []
   for (let i = 0; i < 14; i++) {
     msgs.push({ role: 'user', id: 'u' + i, text: `第 ${i} 个问题：这一条写长一点，把对话撑到可以滚动。` })
-    msgs.push({ role: 'ai', id: 'a' + i, text: i === 2 ? '这里出现 定位词 这个词。' : `第 ${i} 个回答：继续展开细节，让消息区足够长。` })
+    msgs.push({ role: 'ai', id: 'a' + i, text: i === 2 ? longAnswer : `第 ${i} 个回答：继续展开细节，让消息区足够长。` })
   }
   const otherMsgs = []
   for (let i = 0; i < 14; i++) {
@@ -2369,13 +2373,24 @@ test('搜索：命中消息时停在那一行，不落在对话末尾', { tag: [
   await page.getByTestId('search-input').fill('定位词')
   await page.locator('[data-testid="search-result"][data-result-type="message"]').first().click()
   await expect(page.getByTestId('pane-title')).toContainText('长对话')
+  // 命中的那一行落在消息区上方三分之一处（不是消息顶部，也不是末尾）
   await expect.poll(() => page.evaluate(() => {
-    const el = document.querySelector('[data-msg-id][data-focus="true"]')
     const c = document.querySelector('[data-testid="messages"]')
+    const el = document.querySelector('[data-msg-id][data-focus="true"]')
     if (!el || !c) return 'missing'
-    const cr = c.getBoundingClientRect(), er = el.getBoundingClientRect()
-    return (er.top >= cr.top - 2 && er.bottom <= cr.bottom + 2) ? 'inside' : 'outside:' + Math.round(er.top - cr.top)
-  }), { timeout: 1400 }).toBe('inside')
+    const kw = '定位词'
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    let n
+    while ((n = w.nextNode())) {
+      const i = n.nodeValue.toLowerCase().indexOf(kw)
+      if (i === -1) continue
+      const r = document.createRange()
+      r.setStart(n, i); r.setEnd(n, i + kw.length)
+      const rel = Math.round(r.getBoundingClientRect().top - c.getBoundingClientRect().top)
+      return Math.abs(rel - Math.round(c.clientHeight / 3)) <= 26 ? 'ok' : 'rel:' + rel + ' view:' + c.clientHeight
+    }
+    return 'no-keyword'
+  }), { timeout: 1400 }).toBe('ok')
   // 不是停在末尾
   expect(await page.getByTestId('messages').evaluate(el => el.scrollTop + el.clientHeight >= el.scrollHeight - 2)).toBe(false)
 
