@@ -429,6 +429,14 @@ function searchOutline(nodes, query, limit = 80) {
   return results
 }
 
+// 发给模型的内容：附件正文跟在提问后面，历史消息同样带正文，后续追问才接得上
+function messageContent(m) {
+  const text = String(m?.text || '')
+  const att = m?.attachment
+  if (!att || typeof att.text !== 'string') return text
+  return `${text}\n\n【附件：${att.name}】\n${att.text}`
+}
+
 // 在渲染好的消息里找关键词第一处所在的位置：命中词可能藏在很长回答的中间
 function findKeywordRect(root, keyword) {
   const kw = String(keyword || '').trim().toLowerCase()
@@ -2176,7 +2184,11 @@ export default function Home() {
   return list.map(node => ({
     ...node,
     name: String(node?.name ?? '未命名'),
-    messages: Array.isArray(node?.messages) ? node.messages : [],
+    messages: Array.isArray(node?.messages)
+      ? node.messages.map(m => (m && m.attachment && (typeof m.attachment.text !== 'string' || typeof m.attachment.name !== 'string'))
+        ? { ...m, attachment: null }
+        : m)
+      : [],
     // 支线记忆的压缩结果：只认 { sig, text }，坏数据当没有，别让旧存档把页面弄白
     memory: node?.memory && typeof node.memory.text === 'string' && typeof node.memory.sig === 'string'
       ? { sig: node.memory.sig, text: node.memory.text.slice(0, BRANCH_MEMORY_MAX) }
@@ -2905,11 +2917,14 @@ function applySavedState(saved) {
     return results
   }
 
-  async function sendMessage(tabId, text) {
+  async function sendMessage(tabId, text, attachment = null) {
     if (!text.trim() || !tabId) return
     if (!apiKey && llmConfig.provider !== 'ollama') { setShowSettings(true); return }
 
     const userText = text.trim()
+    const att = attachment && typeof attachment.text === 'string' && attachment.text
+      ? { name: String(attachment.name || '附件'), text: attachment.text }
+      : null
     const tempId = 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)
     // 提问前先算好这条支线要带哪些上级记忆（纯计算，不请求）
     const branchPlan = branchMemoryPlan(outline, tabId)
@@ -2917,11 +2932,11 @@ function applySavedState(saved) {
     // 历史上下文（只取已完成的消息；ai → assistant，修复 unknown variant `ai`）
     const history = findMessages(outline, tabId)
       .filter(m => !m.loading && !m.error && !m.streaming)
-      .map(m => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.text }))
+      .map(m => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: messageContent(m) }))
 
     // 1) 立即上屏：用户消息 + 流式占位气泡
     setOutline(prev => appendMessages(prev, tabId, [
-      { role: 'user', text: userText },
+      { role: 'user', text: userText, ...(att ? { attachment: att } : {}) },
       { role: 'ai', text: '', loading: true, streaming: true, id: tempId }
     ]))
 
@@ -2933,7 +2948,7 @@ function applySavedState(saved) {
       { role: 'system', content: SYSTEM_PROMPT },
       ...(memoryBlock ? [{ role: 'system', content: memoryBlock }] : []),
       ...history,
-      { role: 'user', content: userText }
+      { role: 'user', content: att ? `${userText}\n\n【附件：${att.name}】\n${att.text}` : userText }
     ]
 
     try {
@@ -3390,7 +3405,7 @@ function applySavedState(saved) {
               onTermClick={(mark, e) => handleTermClick(mark, e, pane.tabId)}
               onTermContextMenu={(mark, e) => openTermMenu(mark, e, pane.tabId)}
               onTermDoubleClick={(mark, e) => handleTermDoubleClick(mark, e, pane.tabId)}
-              onSend={(text) => sendMessage(pane.tabId, text)}
+              onSend={(text, attachment) => sendMessage(pane.tabId, text, attachment)}
               isPaneDragging={paneDrag?.dragId === pane.id && paneDrag?.active}
               isPaneDropTarget={paneDrag?.active && paneDrag?.overId === pane.id && paneDrag?.dragId !== pane.id}
               onPaneDragStart={handlePaneDragStart}
@@ -3794,8 +3809,35 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions }) {
 function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onTermContextMenu, onTermDoubleClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, focusKeyword = '', prompts = [], onOpenPrompts, branchPlan = null, inputHeight = 0, onInputHeightChange }) {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
+  // 待发送的附件：parsing（解析中）/ ready（可发）/ error（读了但失败）
+  const [attach, setAttach] = useState(null)
   const taRef = useRef(null)
   const messagesRef = useRef(null)
+  const fileRef = useRef(null)
+
+  async function pickFile(e) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setAttach({ status: 'parsing', name: file.name, label: '正在读取…', progress: 0 })
+    try {
+      const { extractFile } = await import('../lib/extract-text.js')
+      const res = await extractFile(file, p => {
+        setAttach(a => {
+          if (!a || a.status !== 'parsing') return a
+          const label = p.stage === 'pdf' ? `正在读取第 ${p.done}/${p.total} 页…` : (p.label || a.label)
+          const progress = p.stage === 'pdf' ? Math.round((p.done / Math.max(1, p.total)) * 100) : (p.progress ?? a.progress)
+          return { ...a, label, progress }
+        })
+      })
+      setAttach({
+        status: 'ready', name: file.name, text: res.text, chars: res.text.length,
+        truncated: res.truncated, warning: res.warning || '', pages: res.pages || 0,
+      })
+    } catch (err) {
+      setAttach({ status: 'error', name: file.name, message: err?.message || '这个文件没能解析出文字' })
+    }
+  }
 
   // 搜索命中：让命中的那一行落在消息区上方三分之一处（长回答里命中词通常在中间，所以按词定位，不按消息顶部）
   useEffect(() => {
@@ -3868,11 +3910,15 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
   }
 
   async function handleSend() {
-    if (!input.trim() || sending) return
-    const text = input
+    if (sending) return
+    const ready = attach && attach.status === 'ready' ? attach : null
+    // 只丢文件不写字也允许：当成「帮我读这份文件」
+    const text = input.trim() || (ready ? `读一下附件《${ready.name}》，先概括要点，再讲讲可以怎么拆成学习支线。` : '')
+    if (!text) return
     setInput('')
+    setAttach(null)
     setSending(true)
-    await onSend(text)
+    await onSend(text, ready ? { name: ready.name, text: ready.text } : null)
     setSending(false)
   }
 
@@ -3938,7 +3984,24 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
                   <span style={{ color: '#6b7280' }}>⏳ AI 正在思考...</span>
                 ) : msg.role === 'ai' ? (
                   <MarkdownView text={msg.text} highlights={marks} onTermClick={onTermClick} onTermContextMenu={onTermContextMenu} onTermDoubleClick={onTermDoubleClick} />
-                ) : msg.text}
+                ) : (
+                  <>
+                    {msg.attachment && (
+                      <div data-testid="msg-attachment" data-attachment-name={msg.attachment.name}
+                        title={msg.attachment.text.slice(0, 800)}
+                        style={{
+                          display: 'flex', width: 'fit-content', alignItems: 'center', gap: '6px', marginBottom: '6px',
+                          padding: '2px 8px', borderRadius: '6px', backgroundColor: 'rgba(255,255,255,0.18)',
+                          fontSize: '11px', lineHeight: 1.7, maxWidth: '100%',
+                        }}>
+                        <span>📎</span>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{msg.attachment.name}</span>
+                        <span style={{ opacity: 0.75, flexShrink: 0 }}>{msg.attachment.text.length.toLocaleString('zh-CN')} 字</span>
+                      </div>
+                    )}
+                    <span style={{ whiteSpace: 'pre-wrap' }}>{msg.text}</span>
+                  </>
+                )}
               </div>
             </div>
             )
@@ -3994,7 +4057,42 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
                 color: '#6b7280', fontSize: '14px', cursor: 'pointer'
               }}>＋</button>
           </div>
+          {attach && (
+            <div data-testid="attachment-bar" data-attach-status={attach.status}
+              style={{
+                display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px',
+                padding: '5px 9px', borderRadius: '6px', fontSize: '11px', lineHeight: 1.6,
+                backgroundColor: attach.status === 'error' ? '#fef2f2' : attach.status === 'parsing' ? '#f9fafb' : '#f0f9ff',
+                border: `1px solid ${attach.status === 'error' ? '#fecaca' : attach.status === 'parsing' ? '#e5e7eb' : '#bae6fd'}`,
+                color: attach.status === 'error' ? '#b91c1c' : attach.status === 'parsing' ? '#6b7280' : '#0369a1',
+              }}>
+              <span style={{ flexShrink: 0 }}>📎</span>
+              <span data-testid="attachment-name" style={{ fontWeight: 600, maxWidth: '40%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{attach.name}</span>
+              <span data-testid="attachment-meta" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {attach.status === 'parsing'
+                  ? `${attach.label}${attach.progress ? ` ${attach.progress}%` : ''}`
+                  : attach.status === 'error'
+                    ? attach.message
+                    : `${attach.chars.toLocaleString('zh-CN')} 字${attach.pages > 1 ? ` · ${attach.pages} 页` : ''}${attach.truncated ? ' · 已截断到上限' : ''}${attach.warning ? ` · ${attach.warning}` : ''}`}
+              </span>
+              {attach.status !== 'parsing' && (
+                <button type="button" data-testid="attachment-remove" onClick={() => setAttach(null)} title="移除附件"
+                  style={{ flexShrink: 0, border: 'none', background: 'transparent', cursor: 'pointer', color: 'inherit', opacity: 0.6, fontSize: '13px', padding: '0 2px', lineHeight: 1 }}>×</button>
+              )}
+            </div>
+          )}
           <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-end' }}>
+            <input ref={fileRef} type="file" data-testid="file-input" onChange={pickFile} style={{ display: 'none' }}
+              accept=".txt,.md,.markdown,.csv,.tsv,.json,.js,.jsx,.ts,.tsx,.py,.java,.c,.h,.cpp,.hpp,.go,.rs,.rb,.php,.html,.htm,.css,.scss,.xml,.yaml,.yml,.toml,.ini,.log,.sql,.sh,.bash,.pdf,.docx,.png,.jpg,.jpeg,.webp,.bmp" />
+            <button type="button" data-testid="attach-button" onClick={() => fileRef.current?.click()}
+              disabled={sending || attach?.status === 'parsing'}
+              title="添加文件（txt / md / pdf / docx / 图片）"
+              style={{
+                flexShrink: 0, width: '34px', height: '34px', lineHeight: 1, borderRadius: '8px',
+                border: '1px solid #d1d5db', backgroundColor: (sending || attach?.status === 'parsing') ? '#f3f4f6' : 'white',
+                color: (sending || attach?.status === 'parsing') ? '#9ca3af' : '#4b5563',
+                cursor: (sending || attach?.status === 'parsing') ? 'default' : 'pointer', fontSize: '15px',
+              }}>📎</button>
             <textarea ref={taRef} data-testid="chat-input" value={input} rows={1}
               onChange={e => setInput(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); handleSend() } }}

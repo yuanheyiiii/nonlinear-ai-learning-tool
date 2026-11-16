@@ -2401,3 +2401,97 @@ test('搜索：命中消息时停在那一行，不落在对话末尾', { tag: [
   await expect(page.getByTestId('pane-title')).toContainText('另一个对话')
   await expect.poll(() => page.getByTestId('messages').evaluate(el => el.scrollTop)).toBe(0)
 })
+
+// ---------------------------------------------------------------- 附件
+function attachState() {
+  return {
+    version: 1,
+    outline: [{ id: 'a', name: '资料阅读', children: [], messages: [] }],
+    openTabs: ['a'],
+    panes: [{ id: 'pane-1', tabId: 'a' }],
+    activePaneId: 'pane-1',
+    splitRatio: 50,
+  }
+}
+
+test('附件：txt / docx / pdf 解析成文本，随提问发给模型', { tag: ['@F-60'] }, async ({ page }) => {
+  await seed(page, { state: attachState() })
+  const requests = await mockChat(page, ['读完了。'])
+  await page.goto('/')
+
+  const bar = page.getByTestId('attachment-bar')
+  const meta = page.getByTestId('attachment-meta')
+
+  // 纯文本
+  await page.getByTestId('file-input').setInputFiles('tests/fixtures/sample.txt')
+  await expect(bar).toHaveAttribute('data-attach-status', 'ready')
+  await expect(page.getByTestId('attachment-name')).toHaveText('sample.txt')
+  await expect(meta).toContainText('字')
+
+  // Word：正文里表格文字也能读出来
+  await page.getByTestId('file-input').setInputFiles('tests/fixtures/sample.docx')
+  await expect(bar).toHaveAttribute('data-attach-status', 'ready')
+  await expect(page.getByTestId('attachment-name')).toHaveText('sample.docx')
+
+  // PDF
+  await page.getByTestId('file-input').setInputFiles('tests/fixtures/sample.pdf')
+  await expect(bar).toHaveAttribute('data-attach-status', 'ready')
+  await expect(page.getByTestId('attachment-name')).toHaveText('sample.pdf')
+
+  // 发送：附件正文进请求，气泡里留一条附件条
+  await page.getByTestId('chat-input').fill('解释这份文件')
+  await page.getByTestId('send').click()
+  await expect(page.getByTestId('msg-user')).toContainText('解释这份文件')
+  await expect(page.getByTestId('msg-attachment')).toHaveAttribute('data-attachment-name', 'sample.pdf')
+  await expect(bar).toHaveCount(0)
+
+  expect(requests.length).toBe(1)
+  const userMsg = requests[0].messages.filter(m => m.role === 'user').pop()
+  expect(userMsg.content).toContain('解释这份文件')
+  expect(userMsg.content).toContain('【附件：sample.pdf】')
+  expect(userMsg.content).toContain('Attachment keyword lives here')
+})
+
+test('附件：可移除，也能只发文件不写字', { tag: ['@F-60'] }, async ({ page }) => {
+  await seed(page, { state: attachState() })
+  const requests = await mockChat(page, ['收到。'])
+  await page.goto('/')
+
+  const bar = page.getByTestId('attachment-bar')
+  await page.getByTestId('file-input').setInputFiles('tests/fixtures/sample.txt')
+  await expect(bar).toHaveAttribute('data-attach-status', 'ready')
+  await page.getByTestId('attachment-remove').click()
+  await expect(bar).toHaveCount(0)
+
+  // 只选文件、不写字，直接发送
+  await page.getByTestId('file-input').setInputFiles('tests/fixtures/sample.txt')
+  await expect(bar).toHaveAttribute('data-attach-status', 'ready')
+  await page.getByTestId('send').click()
+  await expect(page.getByTestId('msg-attachment')).toHaveAttribute('data-attachment-name', 'sample.txt')
+  expect(requests.length).toBe(1)
+  const userMsg = requests[0].messages.filter(m => m.role === 'user').pop()
+  expect(userMsg.content).toContain('读一下附件《sample.txt》')
+  expect(userMsg.content).toContain('支线记忆')
+})
+
+test('附件：图片走本机 OCR，跑不起来时给出提示', { tag: ['@F-61'] }, async ({ page }) => {
+  // 不依赖外网：把识别引擎和语言包请求全部掐掉，验证降级提示
+  await page.route('**/*.traineddata.gz', route => route.abort())
+  await page.route('**/tesseract-core*', route => route.abort())
+  await page.route('**/cdn.jsdelivr.net/**', route => route.abort())
+
+  await seed(page, { state: attachState() })
+  await mockChat(page, ['好。'])
+  await page.goto('/')
+
+  await page.getByTestId('file-input').setInputFiles('tests/fixtures/sample.png')
+  const bar = page.getByTestId('attachment-bar')
+  await expect(bar).toHaveAttribute('data-attach-status', 'error', { timeout: 45000 })
+  await expect(page.getByTestId('attachment-meta')).toContainText('语言包')
+  await page.getByTestId('attachment-remove').click()
+  await expect(bar).toHaveCount(0)
+  // 图片解析失败不影响正常打字提问
+  await page.getByTestId('chat-input').fill('还是接着聊')
+  await page.getByTestId('chat-input').press('Enter')
+  await expect(page.getByTestId('msg-user')).toContainText('还是接着聊')
+})
