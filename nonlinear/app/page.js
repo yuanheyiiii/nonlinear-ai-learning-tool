@@ -144,6 +144,13 @@ const PROVIDERS = [
 const LLM_CONFIG_KEY = 'nonlinear_llm_config_v1'
 const DEFAULT_LLM_CONFIG = { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' }
 
+// 支持图片输入的模型：名字里带这些标记就按多模态处理（大小写不敏感）
+const VISION_MODEL_RE = /(gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|gemini|qwen.{0,6}vl|qvq|glm-4(\.\d)?v|llava|minicpm-v|internvl|doubao.{0,6}vision|step-1v|yi-vision)/i
+
+function modelSupportsVision(model) {
+  return VISION_MODEL_RE.test(String(model || ''))
+}
+
 function providerPreset(id) {
   return PROVIDERS.find(p => p.id === id) || null
 }
@@ -432,11 +439,40 @@ function searchOutline(nodes, query, limit = 80) {
 }
 
 // 发给模型的内容：附件正文跟在提问后面，历史消息同样带正文，后续追问才接得上
+/** 附件进消息与存档前的精简：丢掉原图 dataUrl，只留能持久化的字段 */
+function storedAttachment(att) {
+  if (!att || att.status !== 'ready') return null
+  return {
+    kind: att.kind || 'text',
+    mode: att.mode || 'text',
+    name: String(att.name || '附件'),
+    text: typeof att.text === 'string' ? att.text : '',
+    thumbUrl: att.thumbUrl || '',
+    chars: att.chars || 0,
+    pages: att.pages || 0,
+    truncated: !!att.truncated,
+    warning: att.warning || '',
+    width: att.width || 0,
+    height: att.height || 0,
+  }
+}
+
+/** 只发附件不写字时补的提问；图片按「看图」还是「读文字」分别措辞 */
+function defaultAttachmentAsk(att) {
+  if (!att) return ''
+  return att.mode === 'vision'
+    ? `看看这张图《${att.name}》，说说你看到了什么，再挑重点讲讲。`
+    : `读一下附件《${att.name}》，先概括要点，再讲讲可以怎么拆成学习支线。`
+}
+
 function messageContent(m) {
   const text = String(m?.text || '')
   const att = m?.attachment
-  if (!att || typeof att.text !== 'string') return text
-  return `${text}\n\n【附件：${att.name}】\n${att.text}`
+  if (!att) return text
+  // 原图不存档，历史里的图片消息只能作为文件名回放
+  if (att.kind === 'image' && att.mode === 'vision') return `${text}\n\n【图片：${att.name}】`
+  if (typeof att.text === 'string' && att.text) return `${text}\n\n【附件：${att.name}】\n${att.text}`
+  return text
 }
 
 // 在渲染好的消息里找关键词第一处所在的位置：命中词可能藏在很长回答的中间
@@ -2864,11 +2900,9 @@ function applySavedState(saved) {
 
   function startFreeChat(text, attachment = null) {
     const raw = (text || '').trim()
-    const att = attachment && typeof attachment.text === 'string' && attachment.text
-      ? { name: String(attachment.name || '附件'), text: attachment.text }
-      : null
+    const att = storedAttachment(attachment)
     // 只丢文件不写字也允许，和节点对话里一致
-    const body = raw || (att ? `读一下附件《${att.name}》，先概括要点，再讲讲可以怎么拆成学习支线。` : '')
+    const body = raw || defaultAttachmentAsk(att)
     if (!body) return
     if (!apiKey && llmConfig.provider !== 'ollama') { setShowSettings(true); return }
 
@@ -2884,7 +2918,7 @@ function applySavedState(saved) {
     openInPane(newId)
     setWelcome(false)
     setWelcomeInput('')
-    sendMessage(newId, body, att)
+    sendMessage(newId, body, attachment)
   }
 
   // ===== 🤖 发送消息（流式） =====
@@ -2914,9 +2948,9 @@ function applySavedState(saved) {
     if (!apiKey && llmConfig.provider !== 'ollama') { setShowSettings(true); return }
 
     const userText = text.trim()
-    const att = attachment && typeof attachment.text === 'string' && attachment.text
-      ? { name: String(attachment.name || '附件'), text: attachment.text }
-      : null
+    // 进消息的附件不含原图；原图只在这一次请求里用
+    const att = storedAttachment(attachment)
+    const visionUrl = att && att.mode === 'vision' && attachment?.dataUrl ? attachment.dataUrl : ''
     const tempId = 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)
     // 提问前先算好这条支线要带哪些上级记忆（纯计算，不请求）
     const branchPlan = branchMemoryPlan(outline, tabId)
@@ -2940,7 +2974,17 @@ function applySavedState(saved) {
       { role: 'system', content: SYSTEM_PROMPT },
       ...(memoryBlock ? [{ role: 'system', content: memoryBlock }] : []),
       ...history,
-      { role: 'user', content: att ? `${userText}\n\n【附件：${att.name}】\n${att.text}` : userText }
+      {
+        role: 'user',
+        content: visionUrl
+          ? [
+              { type: 'text', text: userText },
+              { type: 'image_url', image_url: { url: visionUrl } },
+            ]
+          : att && att.text
+            ? `${userText}\n\n【附件：${att.name}】\n${att.text}`
+            : userText,
+      }
     ]
 
     try {
@@ -3360,7 +3404,7 @@ function applySavedState(saved) {
       <main style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         {welcome ? (
           <WelcomePanel value={welcomeInput} onChange={setWelcomeInput} onSend={startFreeChat}
-            hasKey={!!apiKey || llmConfig.provider === 'ollama'} suggestions={welcomeSuggestions} />
+            hasKey={!!apiKey || llmConfig.provider === 'ollama'} model={llmConfig.model} suggestions={welcomeSuggestions} />
         ) : (
         <>
         <div ref={tabsBarRef} style={{ display: 'flex', backgroundColor: '#f3f4f6', borderBottom: '1px solid #e5e7eb', padding: '8px 8px 0 8px', gap: '4px', overflowX: 'auto', flexShrink: 0 }}>
@@ -3413,6 +3457,7 @@ function applySavedState(saved) {
               branchPlan={pane.tabId ? branchMemoryPlan(outline, pane.tabId) : null}
               inputHeight={inputHeight}
               onInputHeightChange={changeInputHeight}
+              model={llmConfig.model}
             />
           ))}
 
@@ -3602,6 +3647,11 @@ function applySavedState(saved) {
                 onChange={e => { setConfigInput(prev => ({ ...prev, model: e.target.value })); setConfigError('') }}
                 placeholder="deepseek-chat"
                 style={{ width: '100%', border: '1px solid #d1d5db', borderRadius: '8px', padding: '9px 12px', fontSize: '13px', outline: 'none', boxSizing: 'border-box' }} />
+              <div data-testid="vision-hint" style={{ fontSize: '10px', marginTop: '4px', color: modelSupportsVision(configInput.model) ? '#047857' : '#9ca3af' }}>
+                {modelSupportsVision(configInput.model)
+                  ? '这个模型能看图：图片会压缩后按原图发给它。'
+                  : '这个模型只读文字：图片会先在本机识别文字再发。'}
+              </div>
             </div>
 
             <div style={{ marginBottom: '10px' }}>
@@ -3737,31 +3787,100 @@ function applySavedState(saved) {
 }
 
 /** 附件解析：节点对话与欢迎页共用，解析全在这台机器上完成 */
-function useAttachment() {
+/** 图片压缩：长边 1400 发给模型，另存 200px 缩略图进存档；都在内存里，不落盘 */
+async function compressImage(file) {
+  const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
+  try {
+    const scale = Math.min(1, 1400 / Math.max(bitmap.width, bitmap.height))
+    const width = Math.max(1, Math.round(bitmap.width * scale))
+    const height = Math.max(1, Math.round(bitmap.height * scale))
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    // 透明 PNG 转 JPEG 会变黑底，先铺一层白
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, width, height)
+    ctx.drawImage(bitmap, 0, 0, width, height)
+
+    const thumbScale = Math.min(1, 200 / Math.max(width, height))
+    const tw = Math.max(1, Math.round(width * thumbScale))
+    const th = Math.max(1, Math.round(height * thumbScale))
+    const thumb = document.createElement('canvas')
+    thumb.width = tw
+    thumb.height = th
+    const tctx = thumb.getContext('2d')
+    tctx.fillStyle = '#ffffff'
+    tctx.fillRect(0, 0, tw, th)
+    tctx.drawImage(canvas, 0, 0, tw, th)
+
+    return {
+      dataUrl: canvas.toDataURL('image/jpeg', 0.82),
+      thumbUrl: thumb.toDataURL('image/jpeg', 0.55),
+      width,
+      height,
+    }
+  } finally {
+    bitmap.close?.()
+  }
+}
+
+function useAttachment({ vision = false } = {}) {
   const [attach, setAttach] = useState(null)
   const fileRef = useRef(null)
+
+  const track = p => setAttach(a => {
+    if (!a || a.status !== 'parsing') return a
+    const label = p.stage === 'pdf' ? `正在读取第 ${p.done}/${p.total} 页…` : (p.label || a.label)
+    const progress = p.stage === 'pdf' ? Math.round((p.done / Math.max(1, p.total)) * 100) : (p.progress ?? a.progress)
+    return { ...a, label, progress }
+  })
 
   async function pickFile(e) {
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    setAttach({ status: 'parsing', name: file.name, label: '正在读取…', progress: 0 })
+    const isImage = /^image\//.test(file.type || '')
+
+    if (isImage) {
+      // 图片：先压缩。模型能看图就直接把原图发过去，否则退回本机 OCR
+      setAttach({ status: 'parsing', kind: 'image', mode: vision ? 'vision' : 'ocr', name: file.name, label: '正在压缩图片…', progress: 0 })
+      try {
+        const img = await compressImage(file)
+        if (vision) {
+          setAttach({
+            status: 'ready', kind: 'image', mode: 'vision', name: file.name,
+            dataUrl: img.dataUrl, thumbUrl: img.thumbUrl, width: img.width, height: img.height,
+            text: '', chars: 0, kb: Math.max(1, Math.round((img.dataUrl.length * 3) / 4 / 1024)),
+          })
+          return
+        }
+        const { extractFile } = await import('../lib/extract-text.js')
+        const res = await extractFile(file, track)
+        setAttach({
+          status: 'ready', kind: 'image', mode: 'ocr', name: file.name,
+          thumbUrl: img.thumbUrl, width: img.width, height: img.height,
+          text: res.text, chars: res.text.length, truncated: res.truncated,
+          warning: res.warning || '', pages: res.pages || 0,
+        })
+      } catch (err) {
+        setAttach({ status: 'error', kind: 'image', mode: vision ? 'vision' : 'ocr', name: file.name, message: err?.message || '这张图没能处理' })
+      }
+      return
+    }
+
+    // 文本类文件：照旧抽取正文
+    setAttach({ status: 'parsing', kind: 'text', mode: 'text', name: file.name, label: '正在读取…', progress: 0 })
     try {
       const { extractFile } = await import('../lib/extract-text.js')
-      const res = await extractFile(file, p => {
-        setAttach(a => {
-          if (!a || a.status !== 'parsing') return a
-          const label = p.stage === 'pdf' ? `正在读取第 ${p.done}/${p.total} 页…` : (p.label || a.label)
-          const progress = p.stage === 'pdf' ? Math.round((p.done / Math.max(1, p.total)) * 100) : (p.progress ?? a.progress)
-          return { ...a, label, progress }
-        })
-      })
+      const res = await extractFile(file, track)
       setAttach({
-        status: 'ready', name: file.name, text: res.text, chars: res.text.length,
-        truncated: res.truncated, warning: res.warning || '', pages: res.pages || 0,
+        status: 'ready', kind: 'text', mode: 'text', name: file.name,
+        text: res.text, chars: res.text.length, truncated: res.truncated,
+        warning: res.warning || '', pages: res.pages || 0,
       })
     } catch (err) {
-      setAttach({ status: 'error', name: file.name, message: err?.message || '这个文件没能解析出文字' })
+      setAttach({ status: 'error', kind: 'text', mode: 'text', name: file.name, message: err?.message || '这个文件没能解析出文字' })
     }
   }
 
@@ -3772,7 +3891,7 @@ function useAttachment() {
 function AttachmentBar({ attach, onRemove }) {
   if (!attach) return null
   return (
-    <div data-testid="attachment-bar" data-attach-status={attach.status}
+    <div data-testid="attachment-bar" data-attach-status={attach.status} data-attach-mode={attach.mode || 'text'}
       style={{
         display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px',
         padding: '5px 9px', borderRadius: '6px', fontSize: '11px', lineHeight: 1.6,
@@ -3787,7 +3906,9 @@ function AttachmentBar({ attach, onRemove }) {
           ? `${attach.label}${attach.progress ? ` ${attach.progress}%` : ''}`
           : attach.status === 'error'
             ? attach.message
-            : `${attach.chars.toLocaleString('zh-CN')} 字${attach.pages > 1 ? ` · ${attach.pages} 页` : ''}${attach.truncated ? ' · 已截断到上限' : ''}${attach.warning ? ` · ${attach.warning}` : ''}`}
+            : attach.mode === 'vision'
+              ? `${attach.width}×${attach.height} · 约 ${attach.kb}KB，按原图发给模型`
+              : `${attach.chars.toLocaleString('zh-CN')} 字${attach.pages > 1 ? ` · ${attach.pages} 页` : ''}${attach.truncated ? ' · 已截断到上限' : ''}${attach.warning ? ` · ${attach.warning}` : ''}`}
       </span>
       {attach.status !== 'parsing' && (
         <button type="button" data-testid="attachment-remove" onClick={onRemove} title="移除附件"
@@ -3800,9 +3921,9 @@ function AttachmentBar({ attach, onRemove }) {
 /* ============================================================
    欢迎页：不绑定节点，直接开一段自由对话
    ============================================================ */
-function WelcomePanel({ value, onChange, onSend, hasKey, suggestions }) {
+function WelcomePanel({ value, onChange, onSend, hasKey, suggestions, model = '' }) {
   const inputRef = useRef(null)
-  const { attach, setAttach, fileRef, pickFile } = useAttachment()
+  const { attach, setAttach, fileRef, pickFile } = useAttachment({ vision: modelSupportsVision(model) })
   const ready = attach && attach.status === 'ready' ? attach : null
   const canSend = !!value.trim() || !!ready
 
@@ -3810,7 +3931,7 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions }) {
 
   function submit() {
     if (!canSend) return
-    onSend(value, ready ? { name: ready.name, text: ready.text } : null)
+    onSend(value, ready)
   }
 
   return (
@@ -3884,11 +4005,11 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions }) {
 /* ============================================================
    Pane 组件（每个对话流）
    ============================================================ */
-function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onTermContextMenu, onTermDoubleClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, focusKeyword = '', prompts = [], onOpenPrompts, branchPlan = null, inputHeight = 0, onInputHeightChange }) {
+function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onTermContextMenu, onTermDoubleClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, focusKeyword = '', prompts = [], onOpenPrompts, branchPlan = null, inputHeight = 0, onInputHeightChange, model = '' }) {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
-  // 待发送的附件：与欢迎页共用同一套解析逻辑
-  const { attach, setAttach, fileRef, pickFile } = useAttachment()
+  // 待发送的附件：与欢迎页共用同一套解析逻辑；图片是否直发取决于当前模型能不能看图
+  const { attach, setAttach, fileRef, pickFile } = useAttachment({ vision: modelSupportsVision(model) })
   const taRef = useRef(null)
   const messagesRef = useRef(null)
 
@@ -3971,7 +4092,7 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
     setInput('')
     setAttach(null)
     setSending(true)
-    await onSend(text, ready ? { name: ready.name, text: ready.text } : null)
+    await onSend(text, ready)
     setSending(false)
   }
 
@@ -4041,15 +4162,22 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
                   <>
                     {msg.attachment && (
                       <div data-testid="msg-attachment" data-attachment-name={msg.attachment.name}
-                        title={msg.attachment.text.slice(0, 800)}
+                        data-attachment-kind={msg.attachment.kind || 'text'}
+                        title={String(msg.attachment.text || '').slice(0, 800)}
                         style={{
                           display: 'flex', width: 'fit-content', alignItems: 'center', gap: '6px', marginBottom: '6px',
                           padding: '2px 8px', borderRadius: '6px', backgroundColor: 'rgba(255,255,255,0.18)',
                           fontSize: '11px', lineHeight: 1.7, maxWidth: '100%',
                         }}>
-                        <span>📎</span>
+                        {msg.attachment.thumbUrl
+                          // 缩略图是本地 data URL，体积已经压到几 KB，不值得再走 next/image
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          ? <img src={msg.attachment.thumbUrl} alt="" style={{ width: '28px', height: '28px', objectFit: 'cover', borderRadius: '4px', flexShrink: 0 }} />
+                          : <span>📎</span>}
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{msg.attachment.name}</span>
-                        <span style={{ opacity: 0.75, flexShrink: 0 }}>{msg.attachment.text.length.toLocaleString('zh-CN')} 字</span>
+                        <span style={{ opacity: 0.75, flexShrink: 0 }}>
+                          {msg.attachment.mode === 'vision' ? '原图' : `${(msg.attachment.chars || 0).toLocaleString('zh-CN')} 字`}
+                        </span>
                       </div>
                     )}
                     <span style={{ whiteSpace: 'pre-wrap' }}>{msg.text}</span>

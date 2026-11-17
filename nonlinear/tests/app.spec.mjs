@@ -2,20 +2,22 @@ import fs from 'node:fs'
 import { test, expect } from '@playwright/test'
 
 const STORAGE_KEY = 'nonlinear-outline-v1'
+const LLM_CONFIG_KEY = 'nonlinear_llm_config_v1'
 const KEY_STORAGE = 'deepseek_api_key'
 
 /**
  * 初始存档注入：在页面脚本执行前写入 localStorage。
  * 这样每个用例都从确定状态开始，不依赖上一个用例的副作用。
  */
-async function seed(page, { state = DEMO_STATE, apiKey = 'sk-test-key' } = {}) {
-  await page.addInitScript(([k, s, storeKey]) => {
+async function seed(page, { state = DEMO_STATE, apiKey = 'sk-test-key', llmConfig = null } = {}) {
+  await page.addInitScript(([k, s, storeKey, cfg, cfgKey]) => {
     // 同一标签页只注入一次：reload 后应保留页面的真实存档，而不是被重新覆盖
     if (sessionStorage.getItem('__seeded__')) return
     sessionStorage.setItem('__seeded__', '1')
     if (k) localStorage.setItem('deepseek_api_key', k)
     if (s) localStorage.setItem(storeKey, s)
-  }, [apiKey, state ? JSON.stringify(state) : null, STORAGE_KEY])
+    if (cfg) localStorage.setItem(cfgKey, cfg)
+  }, [apiKey, state ? JSON.stringify(state) : null, STORAGE_KEY, llmConfig, LLM_CONFIG_KEY])
 }
 
 /** 按节点名精确匹配大纲行，避免「贝叶斯优化」误匹配「贝叶斯优化（1）」 */
@@ -2559,6 +2561,77 @@ test('附件：可移除，也能只发文件不写字', { tag: ['@F-60'] }, asy
   const userMsg = requests[0].messages.filter(m => m.role === 'user').pop()
   expect(userMsg.content).toContain('读一下附件《sample.txt》')
   expect(userMsg.content).toContain('支线记忆')
+})
+
+test('附件：视觉模型直接看原图，按多模态消息发出', { tag: ['@F-61'] }, async ({ page }) => {
+  await seed(page, {
+    state: attachState(),
+    llmConfig: JSON.stringify({ provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' }),
+  })
+  const requests = await mockChat(page, ['图里是一只猫。'])
+  await page.goto('/')
+
+  await page.getByTestId('file-input').setInputFiles('tests/fixtures/sample.png')
+  const bar = page.getByTestId('attachment-bar')
+  await expect(bar).toHaveAttribute('data-attach-status', 'ready')
+  await expect(bar).toHaveAttribute('data-attach-mode', 'vision')
+  // 压缩后给出尺寸，而不是 OCR 字数
+  await expect(page.getByTestId('attachment-meta')).toContainText('×')
+  await expect(page.getByTestId('attachment-meta')).not.toContainText('字')
+
+  await page.getByTestId('chat-input').fill('这张图里有什么？')
+  await page.getByTestId('chat-input').press('Enter')
+  await expect(page.getByTestId('msg-ai')).toContainText('图里是一只猫。')
+
+  expect(requests.length).toBe(1)
+  const last = requests[0].messages[requests[0].messages.length - 1]
+  expect(Array.isArray(last.content)).toBe(true)
+  const textPart = last.content.find(p => p.type === 'text')
+  const imgPart = last.content.find(p => p.type === 'image_url')
+  expect(textPart.text).toContain('这张图里有什么？')
+  expect(imgPart.image_url.url.startsWith('data:image/jpeg;base64,')).toBe(true)
+  expect(imgPart.image_url.url.length).toBeGreaterThan(2000)
+})
+
+test('附件：模型不能看图时退回本机 OCR', { tag: ['@F-61'] }, async ({ page }) => {
+  // 掐掉识别引擎，只看走的是哪条路径
+  await page.route('**/*.traineddata.gz', route => route.abort())
+  await page.route('**/tesseract-core*', route => route.abort())
+  await page.route('**/cdn.jsdelivr.net/**', route => route.abort())
+
+  await seed(page, { state: attachState() })
+  await page.goto('/')
+
+  await page.getByTestId('file-input').setInputFiles('tests/fixtures/sample.png')
+  const bar = page.getByTestId('attachment-bar')
+  await expect(bar).toHaveAttribute('data-attach-mode', 'ocr')
+  await expect(bar).toHaveAttribute('data-attach-status', 'error', { timeout: 45000 })
+})
+
+test('附件：图片只留缩略图，原图不进本地存档', { tag: ['@F-61'] }, async ({ page }) => {
+  await seed(page, {
+    state: attachState(),
+    llmConfig: JSON.stringify({ provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' }),
+  })
+  await mockChat(page, ['看到了。'])
+  await page.goto('/')
+
+  await page.getByTestId('file-input').setInputFiles('tests/fixtures/sample.png')
+  await expect(page.getByTestId('attachment-bar')).toHaveAttribute('data-attach-status', 'ready')
+  await page.getByTestId('chat-input').fill('存一下这张图')
+  await page.getByTestId('chat-input').press('Enter')
+  await expect(page.getByTestId('msg-ai')).toContainText('看到了。')
+  // 等防抖写盘
+  await page.waitForTimeout(700)
+
+  const saved = await page.evaluate(k => JSON.parse(localStorage.getItem(k)), 'nonlinear-outline-v1')
+  const msg = saved.outline[0].messages.find(m => m.attachment)
+  expect(msg.attachment.name).toBe('sample.png')
+  expect(msg.attachment.dataUrl).toBeUndefined()
+  expect(msg.attachment.thumbUrl).toMatch(/^data:image\/jpeg;base64,/)
+  // 整份存档不因为一张图膨胀
+  const size = JSON.stringify(saved).length
+  expect(size).toBeLessThan(300000)
 })
 
 test('附件：图片走本机 OCR，跑不起来时给出提示', { tag: ['@F-61'] }, async ({ page }) => {
