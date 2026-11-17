@@ -20,6 +20,7 @@ const SIDEBAR_MAX = 560
 const SIDEBAR_COLLAPSED = 32
 
 // 快捷提问：提示词库存在本地，所有窗口共用一份；模板里的占位发送时换成当前节点名
+const ACCEPT_DOC = '.txt,.md,.markdown,.docx,.pdf,.html,.htm'
 const ACCEPT_FILES = '.txt,.md,.markdown,.csv,.tsv,.json,.js,.jsx,.ts,.tsx,.py,.java,.c,.h,.cpp,.hpp,.go,.rs,.rb,.php,.html,.htm,.css,.scss,.xml,.yaml,.yml,.toml,.ini,.log,.sql,.sh,.bash,.pdf,.docx,.png,.jpg,.jpeg,.webp,.bmp'
 
 const PROMPT_STORAGE_KEY = 'nonlinear-prompts-v1'
@@ -76,6 +77,12 @@ function normalizePrompts(raw) {
 const GLOBAL_CSS = `
 .sidebar-resizer:hover{background-color:#dbeafe !important}
 .markdown-body{font-size:13px;line-height:1.75;color:#1f2937;word-break:break-word}
+.doc-reader .markdown-body{font-size:14.5px;line-height:1.95}
+.doc-reader .markdown-body p{margin:0 0 14px}
+.doc-reader .markdown-body h1{font-size:22px;margin:4px 0 14px}
+.doc-reader .markdown-body h2{font-size:18px;margin:22px 0 10px}
+.doc-reader .markdown-body h3{font-size:15.5px;margin:18px 0 8px}
+.doc-reader .markdown-body li{margin:4px 0}
 .markdown-body>*:first-child{margin-top:0}
 .markdown-body>*:last-child{margin-bottom:0}
 .markdown-body p{margin:0 0 10px}
@@ -801,6 +808,29 @@ function buildBranchMemoryBlock(plan, digests = {}) {
     '以下内容来自上级节点的对话。回答时沿用其中已经确认的定义、结论和约定，不要重复解释；若与本节点自己的讨论冲突，以本节点为准。',
     ...lines,
   ].join('\n')
+}
+
+// 存档放不下时：先把文档正文剥掉，保留卡片、字数与高亮，正文需要重新导入
+function stripDocText(nodes) {
+  return nodes.map(n => ({
+    ...n,
+    doc: n.doc ? { ...n.doc, text: '', lost: true } : null,
+    children: stripDocText(n.children || []),
+  }))
+}
+
+function patchNodeDoc(nodes, nodeId, patch) {
+  return nodes.map(n => {
+    let next = n
+    if (n.id === nodeId) {
+      const prev = n.doc || null
+      next = { ...n, doc: typeof patch === 'function' ? patch(prev) : { ...prev, ...patch } }
+    }
+    if (n.children && n.children.length > 0) {
+      next = { ...next, children: patchNodeDoc(n.children, nodeId, patch) }
+    }
+    return next
+  })
 }
 
 function setNodeHistoryMemory(nodes, nodeId, memory) {
@@ -2250,6 +2280,9 @@ export default function Home() {
 
   // ===== 划词标记 =====
   const [highlights, setHighlights] = useState([])
+  // 学习文档：正在读取的文件名 / 最近一次读取的错误或提示
+  const [docBusy, setDocBusy] = useState('')
+  const [docError, setDocError] = useState('')
   const [termMenu, setTermMenu] = useState(null)
   // 单击高亮词的即时解释卡片：{ term, x, y, content, loading, error }
   const [termTip, setTermTip] = useState(null)
@@ -2293,6 +2326,20 @@ export default function Home() {
         ? { ...m, attachment: null }
         : m)
       : [],
+    // 学习文档：卡片挂在节点上，正文是原文，不进入对话消息
+    doc: node?.doc && typeof node.doc.text === 'string' && (node.doc.text.trim() || node.doc.lost)
+      ? {
+          id: String(node.doc.id || ''),
+          name: String(node.doc.name || '文档'),
+          text: node.doc.text,
+          chars: Number.isFinite(node.doc.chars) ? node.doc.chars : node.doc.text.length,
+          truncated: !!node.doc.truncated,
+          pages: Number.isFinite(node.doc.pages) ? node.doc.pages : 0,
+          open: !!node.doc.open,
+          lost: !!node.doc.lost,
+          addedAt: Number.isFinite(node.doc.addedAt) ? node.doc.addedAt : 0,
+        }
+      : null,
     // 支线记忆的压缩结果：只认 { sig, text }，坏数据当没有，别让旧存档把页面弄白
     memory: node?.memory && typeof node.memory.text === 'string' && typeof node.memory.sig === 'string'
       ? { sig: node.memory.sig, text: node.memory.text.slice(0, BRANCH_MEMORY_MAX) }
@@ -2389,7 +2436,17 @@ function applySavedState(saved) {
     if (!hydrated) return
     // 流式回答会高频触发，节流后再写，避免每 token 一次同步写盘
     const timer = setTimeout(() => {
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot())) } catch {}
+      const data = snapshot()
+      const json = JSON.stringify(data)
+      try {
+        localStorage.setItem(STORAGE_KEY, json)
+        return
+      } catch {}
+      // 多半是文档正文把配额撑满了：剥掉正文再存一次，至少别让大纲整个丢失
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...data, outline: stripDocText(data.outline) }))
+        setDocError(prev => prev || '本地存档放不下文档正文，刷新后需要重新打开这份文档。')
+      } catch {}
     }, 400)
     return () => clearTimeout(timer)
     // snapshot 读取的是本次渲染的值，不需要进依赖
@@ -2845,6 +2902,52 @@ function applySavedState(saved) {
       }
     }
     return null
+  }
+
+  // 导入学习文档：和附件不同，这份原文只给自己读，不进入对话，也不发给模型
+  async function importDocument(file, tabId) {
+    if (!file) return
+    setDocError('')
+    setDocBusy(file.name)
+    try {
+      const { extractDocument } = await import('../lib/read-document.js')
+      const parsed = await extractDocument(file)
+      const doc = {
+        id: 'doc-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+        name: file.name,
+        text: parsed.text,
+        chars: parsed.chars,
+        truncated: parsed.truncated,
+        pages: parsed.pages,
+        open: true,
+        addedAt: Date.now(),
+      }
+      if (parsed.warning) setDocError(parsed.warning)
+      if (tabId) {
+        setOutline(prev => patchNodeDoc(prev, tabId, doc))
+        return
+      }
+      // 欢迎页导入：文档自己成为一个根节点，名字取文件名去掉扩展名
+      const base = file.name.replace(/\.[^.]+$/, '').trim() || '未命名文档'
+      const name = generateUniqueName(outline, base)
+      const id = 'n-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+      setOutline(prev => [...prev, { id, name, children: [], messages: [], doc }])
+      setOpenTabs(prev => (prev.includes(id) ? prev : [...prev, id]))
+      setPanes(prev => prev.map(p => (p.id === activePaneId ? { ...p, tabId: id } : p)))
+      setWelcome(false)
+    } catch (err) {
+      setDocError(err?.message || '读取文档失败，换个文件再试。')
+    } finally {
+      setDocBusy('')
+    }
+  }
+
+  function toggleDoc(nodeId, open) {
+    setOutline(prev => patchNodeDoc(prev, nodeId, d => (d ? { ...d, open } : d)))
+  }
+
+  function removeDoc(nodeId) {
+    setOutline(prev => patchNodeDoc(prev, nodeId, () => null))
   }
 
   function addChildToNode(parentTabId, term, focus = false) {
@@ -3536,7 +3639,8 @@ function applySavedState(saved) {
       <main style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         {welcome ? (
           <WelcomePanel value={welcomeInput} onChange={setWelcomeInput} onSend={startFreeChat}
-            hasKey={!!apiKey || llmConfig.provider === 'ollama'} model={llmConfig.model} suggestions={welcomeSuggestions} />
+            hasKey={!!apiKey || llmConfig.provider === 'ollama'} model={llmConfig.model} suggestions={welcomeSuggestions}
+            onDocImport={file => importDocument(file, null)} docBusy={docBusy} docError={docError} />
         ) : (
         <>
         <div ref={tabsBarRef} style={{ display: 'flex', backgroundColor: '#f3f4f6', borderBottom: '1px solid #e5e7eb', padding: '8px 8px 0 8px', gap: '4px', overflowX: 'auto', flexShrink: 0 }}>
@@ -3591,6 +3695,12 @@ function applySavedState(saved) {
               inputHeight={inputHeight}
               onInputHeightChange={changeInputHeight}
               model={llmConfig.model}
+              doc={pane.tabId ? (findNodeById(outline, pane.tabId)?.doc || null) : null}
+              onDocImport={file => importDocument(file, pane.tabId)}
+              onDocToggle={toggleDoc}
+              onDocRemove={removeDoc}
+              docBusy={docBusy}
+              docError={docError}
             />
           ))}
 
@@ -4054,8 +4164,9 @@ function AttachmentBar({ attach, onRemove }) {
 /* ============================================================
    欢迎页：不绑定节点，直接开一段自由对话
    ============================================================ */
-function WelcomePanel({ value, onChange, onSend, hasKey, suggestions, model = '' }) {
+function WelcomePanel({ value, onChange, onSend, hasKey, suggestions, model = '', onDocImport, docBusy = '', docError = '' }) {
   const inputRef = useRef(null)
+  const docRef = useRef(null)
   const { attach, setAttach, fileRef, pickFile } = useAttachment({ vision: modelSupportsVision(model) })
   const ready = attach && attach.status === 'ready' ? attach : null
   const canSend = !!value.trim() || !!ready
@@ -4095,6 +4206,9 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions, model = ''
           backgroundColor: 'white', boxShadow: '0 10px 28px rgba(15,23,42,0.07)', padding: '10px 14px 12px'
         }}>
           <input ref={fileRef} type="file" data-testid="file-input" onChange={pickFile} style={{ display: 'none' }} accept={ACCEPT_FILES} />
+          <input ref={docRef} type="file" data-testid="doc-file-input" accept={ACCEPT_DOC}
+            onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onDocImport && onDocImport(f) }}
+            style={{ display: 'none' }} />
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
             <button type="button" data-testid="welcome-attach" onClick={() => fileRef.current?.click()}
               disabled={attach?.status === 'parsing'}
@@ -4107,8 +4221,17 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions, model = ''
                 cursor: attach?.status === 'parsing' ? 'default' : 'pointer', fontSize: '13px',
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
               }}>📎</button>
-            <span style={{ fontSize: '11px', color: '#9ca3af', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {ready ? '不写字也能直接发，问题会自动补上' : attach?.status === 'parsing' ? '正在解析…' : ''}
+            <button type="button" data-testid="doc-button" onClick={() => docRef.current?.click()}
+              disabled={!!docBusy}
+              title="打开文档阅读（txt / md / docx / pdf / html，不发给模型）"
+              style={{
+                flexShrink: 0, width: '24px', height: '24px', lineHeight: 1, borderRadius: '999px', padding: 0,
+                border: '1px solid #fde68a', backgroundColor: docBusy ? '#fef3c7' : '#fffbeb',
+                color: '#b45309', cursor: docBusy ? 'default' : 'pointer', fontSize: '13px',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+              }}>📄</button>
+            <span style={{ fontSize: '11px', color: docError ? '#dc2626' : '#9ca3af', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {docBusy ? `正在读取 ${docBusy}…` : docError ? docError : ready ? '不写字也能直接发，问题会自动补上' : attach?.status === 'parsing' ? '正在解析…' : ''}
             </span>
           </div>
           <AttachmentBar attach={attach} onRemove={() => setAttach(null)} />
@@ -4138,11 +4261,12 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions, model = ''
 /* ============================================================
    Pane 组件（每个对话流）
    ============================================================ */
-function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onTermContextMenu, onTermDoubleClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, focusKeyword = '', prompts = [], onOpenPrompts, branchPlan = null, inputHeight = 0, onInputHeightChange, model = '', historyMemo = '' }) {
+function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onTermContextMenu, onTermDoubleClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, focusKeyword = '', prompts = [], onOpenPrompts, branchPlan = null, inputHeight = 0, onInputHeightChange, model = '', historyMemo = '', doc = null, onDocImport, onDocToggle, onDocRemove, docBusy = '', docError = '' }) {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   // 待发送的附件：与欢迎页共用同一套解析逻辑；图片是否直发取决于当前模型能不能看图
   const { attach, setAttach, fileRef, pickFile } = useAttachment({ vision: modelSupportsVision(model) })
+  const docRef = useRef(null)
   const taRef = useRef(null)
   const messagesRef = useRef(null)
 
@@ -4263,10 +4387,49 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
 
       {/* 消息区 */}
       <div ref={messagesRef} key={pane.tabId || 'empty'} data-testid="messages" style={{ flex: 1, padding: '16px', overflowY: 'auto' }}>
+        {doc && (
+          <div data-testid="doc-card" data-open={doc.open ? '1' : '0'} data-doc-name={doc.name}
+            onClick={() => onDocToggle && onDocToggle(pane.tabId, !doc.open)}
+            title={doc.open ? '点击收起文档' : '点击在对话里展开阅读'}
+            style={{
+              display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px',
+              padding: '10px 12px', borderRadius: '10px', backgroundColor: '#fffbeb',
+              border: '1px solid #fde68a', cursor: 'pointer',
+            }}>
+            <span style={{ fontSize: '16px', flexShrink: 0 }}>📄</span>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ fontSize: '13px', fontWeight: 600, color: '#92400e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {doc.name}
+              </div>
+              <div style={{ fontSize: '11px', color: '#b45309' }}>
+                {doc.lost ? `正文未保存 · 原 ${doc.chars.toLocaleString()} 字，请重新导入` : `${doc.chars.toLocaleString()} 字${doc.pages ? ` · ${doc.pages} 页` : ''}${doc.truncated ? ' · 超出部分未载入' : ''} · 学习材料，不会发给模型`}
+              </div>
+            </div>
+            <span style={{ fontSize: '12px', color: '#92400e', flexShrink: 0 }}>{doc.open ? '收起' : '阅读'}</span>
+            <span data-testid="doc-remove" title="移除这份文档"
+              onClick={e => { e.stopPropagation(); onDocRemove && onDocRemove(pane.tabId) }}
+              style={{ flexShrink: 0, color: '#b45309', padding: '0 4px', fontSize: '14px' }}>×</span>
+          </div>
+        )}
+        {doc && doc.open && !doc.lost && (
+          <div data-testid="doc-reader" data-msg-id={`doc-${doc.id}`} data-node-id={pane.tabId}
+            className="doc-reader"
+            style={{
+              marginBottom: '18px', padding: '22px 26px', borderRadius: '10px',
+              backgroundColor: 'white', border: '1px solid #e5e7eb',
+              maxHeight: 'min(62vh, 720px)', overflowY: 'auto',
+            }}>
+            <MarkdownView text={doc.text}
+              highlights={(highlights || []).filter(h => h.msgId === `doc-${doc.id}` && (!h.nodeId || h.nodeId === pane.tabId))}
+              onTermClick={onTermClick} onTermContextMenu={onTermContextMenu} onTermDoubleClick={onTermDoubleClick} />
+          </div>
+        )}
         {!pane.tabId ? (
           <div style={{ textAlign: 'center', color: '#9ca3af', fontSize: '14px', marginTop: '60px' }}>从左侧大纲选择节点</div>
         ) : messages.length === 0 ? (
-          <div style={{ textAlign: 'center', color: '#9ca3af', fontSize: '13px', marginTop: '40px' }}>还没有对话，在下方提问开始学习 🎓</div>
+          doc ? null : (
+            <div style={{ textAlign: 'center', color: '#9ca3af', fontSize: '13px', marginTop: '40px' }}>还没有对话，在下方提问开始学习 🎓</div>
+          )
         ) : (
           messages.map((msg, i) => {
             const mid = msg.id || ('i' + i)
@@ -4360,6 +4523,9 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
           }}>
             <input ref={fileRef} type="file" data-testid="file-input" onChange={pickFile} style={{ display: 'none' }}
               accept={ACCEPT_FILES} />
+            <input ref={docRef} type="file" data-testid="doc-file-input" accept={ACCEPT_DOC}
+              onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onDocImport && onDocImport(f) }}
+              style={{ display: 'none' }} />
             <button type="button" data-testid="attach-button" onClick={() => fileRef.current?.click()}
               disabled={sending || attach?.status === 'parsing'}
               title="添加文件（txt / md / pdf / docx / 图片）"
@@ -4371,6 +4537,22 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
                 cursor: (sending || attach?.status === 'parsing') ? 'default' : 'pointer', fontSize: '13px',
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
               }}>📎</button>
+            <button type="button" data-testid="doc-button" onClick={() => docRef.current?.click()}
+              disabled={sending || !!docBusy}
+              title="打开文档阅读（txt / md / docx / pdf / html，不发给模型）"
+              style={{
+                flexShrink: 0, width: '24px', height: '24px', lineHeight: 1, borderRadius: '999px', padding: 0,
+                border: '1px solid #fde68a',
+                backgroundColor: docBusy ? '#fef3c7' : '#fffbeb',
+                color: '#b45309',
+                cursor: (sending || docBusy) ? 'default' : 'pointer', fontSize: '13px',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+              }}>📄</button>
+            {(docBusy || docError) && (
+              <span data-testid="doc-hint" style={{ fontSize: '11px', color: docError ? '#dc2626' : '#b45309', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {docBusy ? `正在读取 ${docBusy}…` : docError}
+              </span>
+            )}
             {prompts.map(p => (
               <button key={p.id} type="button" data-testid="prompt-chip" data-prompt-title={p.title}
                 onClick={() => handlePrompt(p)} disabled={sending}

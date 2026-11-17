@@ -30,10 +30,10 @@ export function kindOf(file) {
   return 'unknown'
 }
 
-function clampText(raw) {
+function clampText(raw, limit = MAX_CHARS) {
   const text = String(raw || '').replace(/\r\n?/g, '\n').trim()
-  if (text.length <= MAX_CHARS) return { text, truncated: false }
-  return { text: text.slice(0, MAX_CHARS), truncated: true }
+  if (text.length <= limit) return { text, truncated: false }
+  return { text: text.slice(0, limit), truncated: true }
 }
 
 async function readPlain(file) {
@@ -104,7 +104,8 @@ async function readImage(file, onProgress) {
 }
 
 // 返回 { text, truncated, pages, warning }
-export async function extractFile(file, onProgress = () => {}) {
+export async function extractFile(file, onProgress = () => {}, options = {}) {
+  const limit = Number.isFinite(options.limit) && options.limit > 0 ? options.limit : MAX_CHARS
   if (!file) throw new ExtractError('没有选中文件')
   if (file.size > MAX_BYTES) {
     throw new ExtractError(`文件有点大（${(file.size / 1024 / 1024).toFixed(1)}MB），先拆成 20MB 以内再试。`)
@@ -118,7 +119,7 @@ export async function extractFile(file, onProgress = () => {}) {
   else if (kind === 'doc-legacy') throw new ExtractError('旧版 .doc 读不了，用 Word 另存为 .docx 再传。')
   else throw new ExtractError(`暂不支持 .${extOf(file.name) || '该'} 格式，试试 txt / md / pdf / docx / 图片。`)
 
-  const { text, truncated } = clampText(raw.text)
+  const { text, truncated } = clampText(raw.text, limit)
   if (!text) throw new ExtractError(raw.warning || '没从文件里读到文字。')
   return { text, truncated, pages: raw.pages || 0, warning: raw.warning || '' }
 }

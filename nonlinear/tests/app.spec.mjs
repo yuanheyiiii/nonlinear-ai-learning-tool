@@ -703,6 +703,27 @@ async function selectInAnswer(page, needle, nth = 0) {
   }, { text: needle, n: nth })
 }
 
+// 在任意容器里选中第一处文字（文档阅读区复用同一套划词逻辑）
+async function selectText(locator, needle) {
+  await locator.evaluate((host, text) => {
+    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT)
+    let node
+    while ((node = walker.nextNode())) {
+      const idx = node.textContent.indexOf(text)
+      if (idx === -1) continue
+      const range = document.createRange()
+      range.setStart(node, idx)
+      range.setEnd(node, idx + text.length)
+      const sel = window.getSelection()
+      sel.removeAllRanges()
+      sel.addRange(range)
+      host.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+      return
+    }
+    throw new Error(`容器里找不到「${text}」`)
+  }, needle)
+}
+
 // 选中从 a 到 b 的整段（允许跨粗体等行内节点）
 async function selectAcross(page, startNeedle, endNeedle) {
   await page.waitForFunction(() => document.querySelector('[data-hydrated="true"]'))
@@ -2801,4 +2822,92 @@ test('公网部署：接口地址被限制在白名单与 https', { tag: ['@F-62
     expect(isPrivateOrReservedHost(h), h).toBe(true)
   }
   expect(isPrivateOrReservedHost('api.deepseek.com')).toBe(false)
+})
+
+// ---------------------------------------------------------------- 文档阅读
+
+test('文档：导入后在对话流顶部出现卡片，且不发给模型', { tag: ['@F-64'] }, async ({ page }) => {
+  await seed(page, { state: graphState([{ id: 'attn', name: '注意力机制', messages: [], children: [] }], 'attn') })
+  const requests = await mockChat(page)
+  await page.goto('/')
+
+  // 文档入口和附件是分开的两个按钮
+  await expect(page.getByTestId('doc-button')).toBeVisible()
+  await expect(page.getByTestId('attach-button')).toBeVisible()
+
+  await page.getByTestId('doc-file-input').setInputFiles('tests/fixtures/article.md')
+  await expect(page.getByTestId('doc-card')).toBeVisible()
+  await expect(page.getByTestId('doc-card')).toContainText('article.md')
+  await expect(page.getByTestId('doc-card')).toContainText('字')
+
+  // 文档是学习材料，不进入对话、也不请求模型
+  await expect(page.getByTestId('msg-ai')).toHaveCount(0)
+  expect(requests.length).toBe(0)
+})
+
+test('文档：欢迎页导入会自动新建根节点', { tag: ['@F-64'] }, async ({ page }) => {
+  await seed(page, { state: graphState([], null) })
+  await page.goto('/')
+
+  await expect(page.getByTestId('welcome')).toBeVisible()
+  await page.getByTestId('doc-file-input').setInputFiles('tests/fixtures/article.html')
+  // 文件名去掉扩展名成为新的根节点
+  await expect(page.locator('[data-node-name="article"]')).toBeVisible()
+  await expect(page.getByTestId('doc-card')).toContainText('article.html')
+
+  // html 转成可读正文：保留标题与列表，脚本被丢掉（导入后默认展开）
+  await expect(page.getByTestId('doc-reader')).toContainText('贝叶斯优化的直觉')
+  await expect(page.getByTestId('doc-reader')).toContainText('代理模型给出均值和方差')
+  await expect(page.getByTestId('doc-reader')).not.toContainText('__bad')
+})
+
+test('文档：点开卡片在对话流内展开阅读，刷新后仍在', { tag: ['@F-65'] }, async ({ page }) => {
+  await seed(page, { state: graphState([{ id: 'attn', name: '注意力机制', messages: [], children: [] }], 'attn') })
+  await page.goto('/')
+
+  await page.getByTestId('doc-file-input').setInputFiles('tests/fixtures/article.md')
+
+  // 导入后直接进入阅读状态
+  const reader = page.getByTestId('doc-reader')
+  await expect(reader).toBeVisible()
+  // markdown 的标题与正文都渲染出来了
+  await expect(reader).toContainText('注意力的机制')
+  await expect(reader).toContainText('自注意力')
+  await expect(reader.locator('h1')).toContainText('注意力的机制')
+
+  // 刷新后卡片与展开状态都还在
+  // 收起再展开，状态跟着走
+  await page.getByTestId('doc-card').click()
+  await expect(reader).toHaveCount(0)
+  await page.getByTestId('doc-card').click()
+  await expect(reader).toBeVisible()
+
+  // 存档是 400ms 防抖写入，刷新前等它落盘（这里没有 UI 信号可等）
+  await page.waitForTimeout(600)
+  await page.reload()
+  await expect(page.getByTestId('doc-card')).toContainText('article.md')
+  await expect(page.getByTestId('doc-reader')).toBeVisible()
+  await expect(page.getByTestId('doc-reader')).toContainText('自注意力')
+})
+
+test('文档：选中正文文字可以高亮并加入大纲', { tag: ['@F-66'] }, async ({ page }) => {
+  await seed(page, { state: graphState([{ id: 'attn', name: '注意力机制', messages: [], children: [] }], 'attn') })
+  await page.goto('/')
+
+  await page.getByTestId('doc-file-input').setInputFiles('tests/fixtures/article.md')
+  await expect(page.getByTestId('doc-reader')).toBeVisible()
+
+  const reader = page.getByTestId('doc-reader')
+  await selectText(reader, '自注意力')
+  await expect(page.getByTestId('marker-btn')).toBeVisible()
+  await page.getByTestId('marker-btn').click()
+
+  const mark = reader.locator('.hl-term', { hasText: '自注意力' })
+  await expect(mark).toHaveCount(1)
+
+  // 右键把高亮词加入大纲，新建的是当前节点的子节点
+  await mark.click({ button: 'right' })
+  await expect(page.getByTestId('hl-add')).toBeVisible()
+  await page.getByTestId('hl-add').click()
+  await expect(page.locator('[data-node-name="自注意力"]')).toBeVisible()
 })
