@@ -599,13 +599,25 @@ async function streamChat(messages, apiKey, onDelta, config = DEFAULT_LLM_CONFIG
 /* ============================================================
    支线记忆：子节点提问时带上父节点对话，长对话先压成核心要点
    ============================================================ */
-const BRANCH_RAW_LIMIT = 800       // 单个上级对话短于这个字数就原样带上，不花 token 压缩
-const BRANCH_DIGEST_LIMIT = 200    // 压缩后的要点字数（提示模型的软上限）
+// 离当前节点越近，情境预算越大：父节点是「从哪来的」，压太狠就丢了追问的理由
+const BRANCH_TIERS = [
+  { maxDepth: 1, raw: 2000, digest: 700 },   // 来源段落
+  { maxDepth: 2, raw: 1200, digest: 450 },   // 来源的来源
+  { maxDepth: 4, raw: 800, digest: 300 },
+  { maxDepth: Infinity, raw: 400, digest: 180 }, // 更早的只留轮廓
+]
 const BRANCH_MEMORY_MAX = 1200     // 单条压缩结果最多存这么多字，防止模型啰嗦
-const BRANCH_TOTAL_LIMIT = 2000    // 整条支线记忆的总字数预算
+const BRANCH_TOTAL_LIMIT = 4000    // 整条支线记忆的总字数预算
 const BRANCH_MAX_ANCESTORS = 8     // 最多回溯几层上级，再往上的只记名字
 const DIGEST_INPUT_LIMIT = 4000    // 送去压缩的对话最多取多少字（超了取最近的部分）
 const DIGEST_TIMEOUT_MS = 20000    // 压缩最多等多久，超时就改用本地抽取
+
+// 单节点长对话：最近这些字直接发原文，更早的压成早期要点
+const HISTORY_RECENT_CHARS = 6000
+const HISTORY_RECENT_MAX_MESSAGES = 24
+const HISTORY_MEMORY_LIMIT = 500   // 早期要点目标字数
+const HISTORY_MEMORY_MAX = 800     // 存下来的硬上限
+const HISTORY_MIN_KEEP = 4         // 无论多长，最近 4 条消息一定保留
 
 // 单击高亮词的即时解释：短、直接、贴着上下文
 const TERM_CLICK_DELAY = 240       // 等这么久没有第二下，才当成单击
@@ -616,11 +628,26 @@ const TERM_EXPLAIN_PROMPT = `【术语解释】解释用户给出的术语，用
 3. 如果给了它出现的上下文，就贴着上下文讲，不要泛泛而谈；
 4. 纯文字，不要标题、不要列表、不要总结段。`
 
+const DIGEST_PROMPT_BRANCH = `【记忆压缩】把下面这段父话题的对话压成要点，供子话题继续往下探索时参考。
+要求：
+1. 先说清用户在讨论什么、为什么往这个方向追问，保留他卡住或好奇的点；
+2. 保留已经确认的定义、结论、公式与取舍；
+3. 丢掉寒暄、重复和过程性的推导废话；
+4. 用陈述句，不要「用户问 / AI 答」的格式，不要输出标题或开场白；
+5. 只输出要点本身。`
+
 const DIGEST_PROMPT = `【记忆压缩】把下面这段学习对话压成 200 字以内的核心要点，供后续子话题参考。
 要求：
 1. 保留已经确认的定义、结论、公式、取舍与用户关注点；
 2. 丢掉寒暄、重复和过程性的推导废话；
 3. 用陈述句，不要「用户问 / AI 答」的格式，不要输出标题或开场白；
+4. 只输出要点本身。`
+
+const HISTORY_DIGEST_PROMPT = `【早期讨论】把下面这个节点里较早的对话压成要点，后面会接上最近的原文继续聊。
+要求：
+1. 保留讨论的主题、已经确认的结论与定义、用户关心的问题和明确过的偏好；
+2. 丢掉寒暄、重复和冗长的推导过程；
+3. 用陈述句，不要「用户问 / AI 答」的格式，不要标题；
 4. 只输出要点本身。`
 
 // 只取已经说完的消息：加载中、出错、流式中的都不算历史
@@ -648,7 +675,7 @@ function transcriptText(turns, limit = DIGEST_INPUT_LIMIT) {
 }
 
 // 压缩失败时的兜底：抽每轮的问题和回答里第一个有内容的段落
-function extractDigest(turns, limit = BRANCH_DIGEST_LIMIT) {
+function extractDigest(turns, limit = 300) {
   const parts = []
   for (const t of turns) {
     if (t.role === 'user') {
@@ -665,6 +692,15 @@ function extractDigest(turns, limit = BRANCH_DIGEST_LIMIT) {
   return text.length > limit * 2 ? `${text.slice(0, limit * 2)}…` : text
 }
 
+/** 摘要输入用：早期对话既保留开头（主题）也保留结尾（临界的上下文） */
+function transcriptTextBalanced(turns, limit = DIGEST_INPUT_LIMIT) {
+  const out = turns.map(t => `${t.role === 'assistant' ? '导师' : '用户'}：${t.text}`).join('\n')
+  if (out.length <= limit) return out
+  const head = Math.floor(limit * 0.55)
+  const tail = limit - head
+  return `${out.slice(0, head)}\n（中间略）\n${out.slice(out.length - tail)}`
+}
+
 /** 根到当前节点这条支线上，当前节点以上的所有祖先（由远到近） */
 function branchAncestors(outline, nodeId) {
   const found = findNodeWithPath(outline, nodeId)
@@ -679,41 +715,75 @@ function branchAncestors(outline, nodeId) {
  * 支线记忆计划（纯计算，不发请求）：
  * 由近到远给每个有对话的祖先分配预算，短的用原文、长的用压缩、超预算的只留名字。
  */
+function branchTier(depth) {
+  return BRANCH_TIERS.find(t => depth <= t.maxDepth) || BRANCH_TIERS[BRANCH_TIERS.length - 1]
+}
+
 function branchMemoryPlan(outline, nodeId) {
   const { ancestors, pathNames } = branchAncestors(outline, nodeId)
   const candidates = []
-  for (let i = ancestors.length - 1; i >= 0; i--) {
+  // ancestors 由远到近；离当前节点越近 depth 越小（父节点 = 1）
+  for (let i = 0; i < ancestors.length; i++) {
     const node = ancestors[i]
+    const depth = ancestors.length - i
     const turns = completedTurns(node)
     if (turns.length === 0) continue
     const chars = turns.reduce((n, t) => n + t.text.length, 0)
+    const tier = branchTier(depth)
     candidates.push({
       nodeId: node.id,
       name: plainName(node.name),
+      depth,
       chars,
       turns,
-      mode: chars <= BRANCH_RAW_LIMIT ? 'raw' : 'digest',
+      tier,
       memory: node.memory && typeof node.memory.text === 'string' ? node.memory : null,
     })
   }
 
+  // 三轮分配：先让尽量多的祖先用原文，再给要点，实在放不下才只留名字
+  const items = candidates.map(c => ({ ...c, mode: 'name-only', turns: [] }))
+  const byDepth = [...candidates].sort((a, b) => a.depth - b.depth)
   let budget = BRANCH_TOTAL_LIMIT
-  let over = false
-  const items = []
-  for (const item of candidates) {
-    if (!over) {
-      const cost = item.mode === 'raw' ? item.chars : BRANCH_DIGEST_LIMIT
-      if (cost <= budget) {
-        budget -= cost
-        items.push(item)
-        continue
-      }
-      over = true
-    }
-    items.push({ ...item, mode: 'name-only', turns: [] })
+
+  for (const c of byDepth) {
+    if (c.chars > c.tier.raw || c.chars > budget) continue
+    const item = items.find(i => i.nodeId === c.nodeId)
+    budget -= c.chars
+    item.mode = 'raw'
+    item.turns = c.turns
   }
-  items.reverse()
+  for (const c of byDepth) {
+    const item = items.find(i => i.nodeId === c.nodeId)
+    if (item.mode !== 'name-only' || c.tier.digest > budget) continue
+    budget -= c.tier.digest
+    item.mode = 'digest'
+    item.turns = c.turns
+  }
+
+  // 输出时由远到近，读起来就是一条延伸线
+  items.sort((a, b) => b.depth - a.depth)
   return { pathNames, items }
+}
+
+/** 长对话窗口：从最近往前收原文，剩下的留给早期要点 */
+function planHistoryWindow(messages) {
+  let chars = 0
+  const recent = []
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    const len = String(m.text || '').length
+    if (recent.length >= HISTORY_MIN_KEEP &&
+      (chars + len > HISTORY_RECENT_CHARS || recent.length >= HISTORY_RECENT_MAX_MESSAGES)) break
+    recent.push(m)
+    chars += len
+  }
+  recent.reverse()
+  const early = messages.slice(0, messages.length - recent.length)
+  const earlyTurns = early
+    .map(m => ({ role: m.role === 'ai' ? 'assistant' : 'user', text: String(m.text || '').trim() }))
+    .filter(t => t.text)
+  return { recent, earlyTurns }
 }
 
 /** 把计划拼成给模型看的一段 system 文本 */
@@ -731,6 +801,17 @@ function buildBranchMemoryBlock(plan, digests = {}) {
     '以下内容来自上级节点的对话。回答时沿用其中已经确认的定义、结论和约定，不要重复解释；若与本节点自己的讨论冲突，以本节点为准。',
     ...lines,
   ].join('\n')
+}
+
+function setNodeHistoryMemory(nodes, nodeId, memory) {
+  return nodes.map(n => {
+    let next = n
+    if (n.id === nodeId) next = { ...n, historyMemory: memory }
+    if (n.children && n.children.length > 0) {
+      next = { ...next, children: setNodeHistoryMemory(n.children, nodeId, memory) }
+    }
+    return next
+  })
 }
 
 function setNodeMemory(nodes, nodeId, memory) {
@@ -755,11 +836,11 @@ function withTimeout(promise, ms) {
 }
 
 // 用模型把一段对话压成要点（走同一个代理接口，收集流式结果）
-async function digestConversation(turns, apiKey, config) {
+async function digestConversation(turns, apiKey, config, { prompt = DIGEST_PROMPT, balanced = false } = {}) {
   let text = ''
   await streamChat([
-    { role: 'system', content: DIGEST_PROMPT },
-    { role: 'user', content: transcriptText(turns) },
+    { role: 'system', content: prompt },
+    { role: 'user', content: balanced ? transcriptTextBalanced(turns) : transcriptText(turns) },
   ], apiKey, delta => { text += delta }, config)
   return text.trim()
 }
@@ -2216,6 +2297,15 @@ export default function Home() {
     memory: node?.memory && typeof node.memory.text === 'string' && typeof node.memory.sig === 'string'
       ? { sig: node.memory.sig, text: node.memory.text.slice(0, BRANCH_MEMORY_MAX) }
       : null,
+    // 本节点早期对话的要点：同样是 { sig, text }
+    historyMemory: node?.historyMemory && typeof node.historyMemory.text === 'string' && typeof node.historyMemory.sig === 'string'
+      ? {
+          sig: node.historyMemory.sig,
+          text: node.historyMemory.text.slice(0, HISTORY_MEMORY_MAX),
+          count: Number.isFinite(node.historyMemory.count) ? node.historyMemory.count : 0,
+          tail: typeof node.historyMemory.tail === 'string' ? node.historyMemory.tail : '',
+        }
+      : null,
     children: normalizeTree(node?.children),
   }))
 }
@@ -2922,6 +3012,42 @@ function applySavedState(saved) {
   }
 
   // ===== 🤖 发送消息（流式） =====
+  // 本节点较早的对话：压成早期要点，缓存按对话指纹判断（纯本地计算 + 必要时一次请求）
+  async function ensureHistoryDigest(nodeId, turns) {
+    if (turns.length === 0) return ''
+    const node = findNodeById(outline, nodeId)
+    const old = node?.historyMemory
+    const sig = messagesSignature(turns)
+    if (old?.sig === sig) return old.text
+
+    const tail = turns[turns.length - 1].text.slice(-24)
+    // 早期窗口只是往后滑了几条：把新滑出的内容本地接在旧要点后面，不重复请求模型
+    if (old && typeof old.count === 'number' && old.count > 0 && old.count < turns.length &&
+      old.tail && turns[old.count - 1]?.text.slice(-24) === old.tail) {
+      const added = turns.slice(old.count)
+      const addedChars = added.reduce((n, t) => n + t.text.length, 0)
+      if (addedChars <= 1200) {
+        const extra = extractDigest(added, 200)
+        const text = `${old.text}${extra ? `；${extra}` : ''}`.slice(0, HISTORY_MEMORY_MAX)
+        const memory = { sig, text, count: turns.length, tail }
+        setOutline(prev => setNodeHistoryMemory(prev, nodeId, memory))
+        return text
+      }
+    }
+
+    let text = ''
+    try {
+      text = await withTimeout(
+        digestConversation(turns, apiKey, llmConfig, { prompt: HISTORY_DIGEST_PROMPT, balanced: true }),
+        DIGEST_TIMEOUT_MS
+      )
+    } catch { text = '' }
+    if (!text) text = extractDigest(turns, HISTORY_MEMORY_LIMIT)
+    const memory = { sig, text: text.slice(0, HISTORY_MEMORY_MAX), count: turns.length, tail }
+    setOutline(prev => setNodeHistoryMemory(prev, nodeId, memory))
+    return memory.text
+  }
+
   // 需要压缩的上级节点逐个处理；失败就退回本地抽取，绝不阻塞提问
   async function ensureBranchDigests(plan) {
     const results = {}
@@ -2955,10 +3081,11 @@ function applySavedState(saved) {
     // 提问前先算好这条支线要带哪些上级记忆（纯计算，不请求）
     const branchPlan = branchMemoryPlan(outline, tabId)
 
-    // 历史上下文（只取已完成的消息；ai → assistant，修复 unknown variant `ai`）
-    const history = findMessages(outline, tabId)
+    // 历史上下文：最近几轮原文 + 更早的早期要点，避免长对话无限膨胀
+    const completed = findMessages(outline, tabId)
       .filter(m => !m.loading && !m.error && !m.streaming)
-      .map(m => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: messageContent(m) }))
+    const { recent, earlyTurns } = planHistoryWindow(completed)
+    const history = recent.map(m => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: messageContent(m) }))
 
     // 1) 立即上屏：用户消息 + 流式占位气泡
     setOutline(prev => appendMessages(prev, tabId, [
@@ -2966,13 +3093,18 @@ function applySavedState(saved) {
       { role: 'ai', text: '', loading: true, streaming: true, id: tempId }
     ]))
 
-    // 2) 支线记忆：长对话先压成要点（有缓存就直接用，不重复调用模型）
+    // 2) 支线记忆 + 早期要点：长对话先压成要点（有缓存就直接用，不重复调用模型）
     const digests = await ensureBranchDigests(branchPlan)
     const memoryBlock = buildBranchMemoryBlock(branchPlan, digests)
+    const earlyMemo = await ensureHistoryDigest(tabId, earlyTurns)
+    const earlyBlock = earlyMemo
+      ? `【本节点早期讨论】\n${earlyMemo}\n（以上是更早的对话，最近几轮原文附在后面；两者冲突时以原文为准）`
+      : ''
 
     const messages = [
       { role: 'system', content: SYSTEM_PROMPT },
       ...(memoryBlock ? [{ role: 'system', content: memoryBlock }] : []),
+      ...(earlyBlock ? [{ role: 'system', content: earlyBlock }] : []),
       ...history,
       {
         role: 'user',
@@ -3455,6 +3587,7 @@ function applySavedState(saved) {
               prompts={prompts}
               onOpenPrompts={() => setShowPrompts(true)}
               branchPlan={pane.tabId ? branchMemoryPlan(outline, pane.tabId) : null}
+              historyMemo={pane.tabId ? (findNodeById(outline, pane.tabId)?.historyMemory?.text || '') : ''}
               inputHeight={inputHeight}
               onInputHeightChange={changeInputHeight}
               model={llmConfig.model}
@@ -4005,7 +4138,7 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions, model = ''
 /* ============================================================
    Pane 组件（每个对话流）
    ============================================================ */
-function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onTermContextMenu, onTermDoubleClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, focusKeyword = '', prompts = [], onOpenPrompts, branchPlan = null, inputHeight = 0, onInputHeightChange, model = '' }) {
+function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onTermContextMenu, onTermDoubleClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, focusKeyword = '', prompts = [], onOpenPrompts, branchPlan = null, inputHeight = 0, onInputHeightChange, model = '', historyMemo = '' }) {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   // 待发送的附件：与欢迎页共用同一套解析逻辑；图片是否直发取决于当前模型能不能看图
@@ -4082,6 +4215,7 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
     if (rawCount > 0) memoryParts.push(`${rawCount} 段原文`)
     if (nameOnly > 0) memoryParts.push(`${nameOnly} 个只记名字`)
   }
+  if (historyMemo) memoryParts.push('早期讨论已压成要点')
 
   async function handleSend() {
     if (sending) return
@@ -4203,15 +4337,20 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
             <span className="input-grip" style={{ width: '40px', height: '3px', borderRadius: '999px' }} />
           </div>
           {memoryParts.length > 0 && (
-            <div data-testid="branch-memory" data-memory-items={branchPlan.items.length}
+            <div data-testid="branch-memory" data-memory-items={branchPlan?.items.length || 0}
+              data-history-memo={historyMemo ? '1' : '0'}
               title="提问时会把这些上级节点的内容一并交给模型，长对话已经压成要点"
               style={{
                 display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginBottom: '8px',
                 padding: '4px 9px', borderRadius: '6px', backgroundColor: '#f5f3ff',
                 border: '1px solid #ede9fe', color: '#6d28d9', fontSize: '11px', lineHeight: 1.6
               }}>
-              <span>已带上上级记忆：{branchPlan.pathNames.slice(0, -1).join(' › ')}</span>
-              <span style={{ color: '#c4b5fd' }}>·</span>
+              {branchPlan && branchPlan.items.length > 0 && (
+                <>
+                  <span>已带上上级记忆：{branchPlan.pathNames.slice(0, -1).join(' › ')}</span>
+                  <span style={{ color: '#c4b5fd' }}>·</span>
+                </>
+              )}
               <span>{memoryParts.join(' · ')}</span>
             </div>
           )}

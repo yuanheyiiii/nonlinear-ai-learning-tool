@@ -2120,7 +2120,7 @@ test('对话：上级对话太长时先压成要点，改动前不重复压缩',
   // 父节点聊了 6 轮、每轮都有大段推导，合计远超 800 字，必须压缩
   const verbose = Array.from({ length: 6 }, (_, i) => ([
     { role: 'user', text: `第 ${i + 1} 个问题：核函数的平滑性怎么影响后验？` },
-    { role: 'ai', text: `第 ${i + 1} 轮回答：${'这里是一大段啰嗦的推导过程，用来把父节点对话撑长。'.repeat(6)}` },
+    { role: 'ai', text: `第 ${i + 1} 轮回答：${'这里是一大段啰嗦的推导过程，用来把父节点对话撑长。'.repeat(20)}` },
   ])).flat()
   await seed(page, {
     state: graphState([{
@@ -2163,6 +2163,129 @@ test('对话：上级对话太长时先压成要点，改动前不重复压缩',
   await expect.poll(() => requests.length).toBe(3)
   expect(requests[2].messages[0].content).toContain('内置导师')
   expect(requests[2].messages.map(m => m.content).join('\n')).toContain('核函数决定后验的平滑性')
+})
+
+test('对话：父节点对话较长时仍保留原文，不急着压缩', { tag: ['@F-53'] }, async ({ page }) => {
+  // 约 1600 字：旧规则 800 字就会压缩，新规则父节点 2000 字内原样带上
+  const long = Array.from({ length: 2 }, (_, i) => ([
+    { role: 'user', text: `第 ${i + 1} 问：我为什么要把平滑性放在第一位？` },
+    { role: 'ai', text: `第 ${i + 1} 答：${'核函数的平滑性决定了后验的形状，也决定了我们敢不敢外推。'.repeat(12)}` },
+  ])).flat()
+  await seed(page, {
+    state: graphState([{
+      id: 'bayes', name: '贝叶斯优化', messages: long,
+      children: [{ id: 'gp', name: '高斯过程', messages: [], children: [] }],
+    }], 'gp'),
+  })
+  const requests = await mockChat(page)
+  await page.goto('/')
+
+  await page.getByTestId('chat-input').fill('继续')
+  await page.getByTestId('send').click()
+  await expect(page.getByTestId('msg-ai').last()).toContainText('这是测试回答。')
+
+  // 没有额外的压缩请求，父节点原文直接进上下文
+  await expect.poll(() => requests.length).toBe(1)
+  const joined = requests[0].messages.map(m => m.content).join('\n')
+  expect(joined).toContain('我为什么要把平滑性放在第一位')
+  expect(joined).toContain('核函数的平滑性决定了后验的形状')
+})
+
+test('对话：整条延伸线先保原文再保要点，不会一超预算就只留名字', { tag: ['@F-53'] }, async ({ page }) => {
+  const seg = label => Array.from({ length: 3 }, (_, i) => ([
+    { role: 'user', text: `${label} 第 ${i + 1} 问：我卡在这里，想继续往下走。` },
+    { role: 'ai', text: `${label} 第 ${i + 1} 答：${'这一段解释说明为什么这个方向值得继续。'.repeat(24)}` },
+  ])).flat()
+  // 三层祖先各约 1400 字：最近的父层给原文，更远的两层压要点，谁都不直接消失
+  await seed(page, {
+    state: graphState([{
+      id: 'a', name: '根', messages: seg('根'),
+      children: [{
+        id: 'b', name: '父', messages: seg('父'),
+        children: [{
+          id: 'c', name: '子', messages: seg('子'),
+          children: [{ id: 'd', name: '当前', messages: [], children: [] }],
+        }],
+      }],
+    }], 'd'),
+  })
+
+  const requests = []
+  await page.route('**/api/chat', async route => {
+    const body = route.request().postDataJSON()
+    requests.push(body)
+    const digesting = String(body.messages?.[0]?.content || '').includes('【记忆压缩】')
+    const chunks = digesting ? ['要点：', '核函数与平滑性的取舍。'] : ['这是回答。']
+    const sse = chunks
+      .map(c => `data: ${JSON.stringify({ choices: [{ delta: { content: c } }] })}\n\n`)
+      .join('') + 'data: [DONE]\n\n'
+    await route.fulfill({ status: 200, headers: { 'content-type': 'text/event-stream' }, body: sse })
+  })
+  await page.goto('/')
+
+  await page.getByTestId('chat-input').fill('接着往下问')
+  await page.getByTestId('send').click()
+  await expect(page.getByTestId('msg-ai').last()).toContainText('这是回答。')
+
+  // 两次压缩（父、根各一次）+ 一次提问
+  await expect.poll(() => requests.length).toBe(3)
+  const asked = requests[requests.length - 1].messages.map(m => m.content).join('\n')
+  // 最近的父层保留原文，能看出用户是在什么情境下往下走的
+  expect(asked).toContain('子 第 1 问：我卡在这里')
+  // 更远的两层是压缩要点，而不是只剩名字
+  expect(asked).toContain('核函数与平滑性的取舍')
+  expect(asked).not.toContain('只记名字')
+})
+
+test('对话：长对话只带最近若干轮原文，更早的部分压成要点', { tag: ['@F-63'] }, async ({ page }) => {
+  const long = Array.from({ length: 20 }, (_, i) => ([
+    { role: 'user', text: `第 ${i + 1} 问：${'我想弄清楚这个概念的边界。'.repeat(8)}` },
+    { role: 'ai', text: `第 ${i + 1} 答：${'这里是一段较长的解释，确认结论并给出例子。'.repeat(12)}` },
+  ])).flat()
+  await seed(page, {
+    state: graphState([{ id: 'topic', name: '长对话', messages: long, children: [] }], 'topic'),
+  })
+
+  const requests = []
+  await page.route('**/api/chat', async route => {
+    const body = route.request().postDataJSON()
+    requests.push(body)
+    const digesting = String(body.messages?.[0]?.content || '').includes('【早期讨论】')
+    const chunks = digesting ? ['早期要点：', '一直在澄清概念的边界与适用条件。'] : ['这是回答。']
+    const sse = chunks
+      .map(c => `data: ${JSON.stringify({ choices: [{ delta: { content: c } }] })}\n\n`)
+      .join('') + 'data: [DONE]\n\n'
+    await route.fulfill({ status: 200, headers: { 'content-type': 'text/event-stream' }, body: sse })
+  })
+  await page.goto('/')
+
+  await page.getByTestId('chat-input').fill('继续问')
+  await page.getByTestId('send').click()
+  await expect(page.getByTestId('msg-ai').last()).toContainText('这是回答。')
+
+  // 先压早期对话，再带着「早期要点 + 最近原文」提问
+  await expect.poll(() => requests.length).toBe(2)
+  expect(requests[0].messages[0].content).toContain('【早期讨论】')
+  const sent = requests[1].messages
+  const joined = sent.map(m => String(m.content)).join('\n')
+  expect(joined).toContain('【本节点早期讨论】')
+  expect(joined).toContain('一直在澄清概念的边界与适用条件')
+  // 最早的原文不再逐条发送
+  expect(joined).not.toContain('第 1 问：我想弄清楚')
+  // 最近几轮仍然原样带上
+  expect(joined).toContain('第 20 问')
+  // 40 条历史被压到窗口以内（窗口上限 24 条 + system 与本次提问）
+  expect(sent.length).toBeLessThan(30)
+  expect(sent.length).toBeLessThan(long.length)
+  // 界面告诉用户早期讨论已经压过
+  await expect(page.getByTestId('branch-memory')).toContainText('早期讨论已压成要点')
+
+  // 再问一次：早期对话没变，复用要点，不再压缩
+  await page.getByTestId('chat-input').fill('再问一句')
+  await page.getByTestId('send').click()
+  await expect(page.getByTestId('msg-ai').last()).toContainText('这是回答。')
+  await expect.poll(() => requests.length).toBe(3)
+  expect(requests[2].messages[0].content).toContain('内置导师')
 })
 
 // ---------------------------------------------------------------- 高亮词：单击解释 / 双击跳转
