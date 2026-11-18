@@ -24,6 +24,8 @@ const ACCEPT_DOC = '.txt,.md,.markdown,.docx,.pdf,.html,.htm'
 const ACCEPT_FILES = '.txt,.md,.markdown,.csv,.tsv,.json,.js,.jsx,.ts,.tsx,.py,.java,.c,.h,.cpp,.hpp,.go,.rs,.rb,.php,.html,.htm,.css,.scss,.xml,.yaml,.yml,.toml,.ini,.log,.sql,.sh,.bash,.pdf,.docx,.png,.jpg,.jpeg,.webp,.bmp'
 
 const PROMPT_STORAGE_KEY = 'nonlinear-prompts-v1'
+// 主题偏好单独存放：不写进大纲存档，换存档也不影响外观
+const THEME_STORAGE_KEY = 'nonlinear-theme-v1'
 const PROMPT_NODE_TOKEN = '{{节点}}'
 const PROMPT_TITLE_MAX = 8
 const PROMPT_TEMPLATE_MAX = 300
@@ -75,8 +77,34 @@ function normalizePrompts(raw) {
    全局样式（Markdown 渲染 + 划词高亮）
    ============================================================ */
 const GLOBAL_CSS = `
+/* 主题变量：浅色为默认值，html[data-theme="dark"] 只换这一组颜色 */
+:root{
+  color-scheme:light;
+  --bg-app:#f9fafb;--bg-card:#ffffff;--bg-muted:#f3f4f6;--bg-subtle:#fafafa;
+  --border:#e5e7eb;--border-strong:#d1d5db;
+  --text-strong:#111827;--text-body:#374151;--text-soft:#4b5563;--text-secondary:#6b7280;--text-muted:#9ca3af;--link:#2563eb;
+  --ok-bg:#ecfdf5;--ok-border:#a7f3d0;--ok-text:#059669;
+  --danger-bg:#fef2f2;--danger-border:#fecaca;--danger-text:#dc2626;
+  --warn-bg:#fffbeb;--warn-border:#fde68a;--warn-text:#b45309;--warn-strong:#92400e;
+  --accent-bg:#eff6ff;--accent-border:#bfdbfe;--accent-text:#1d4ed8;
+  --purple-bg:#f5f3ff;--purple-border:#ede9fe;--purple-text:#6d28d9;
+}
+html[data-theme="dark"]{
+  color-scheme:dark;
+  /* 底色取自参考图的深蓝紫近黑；文字统一偏白，保证小字也看得清 */
+  --bg-app:#0a081a;--bg-card:#131024;--bg-muted:#1b1730;--bg-subtle:#0f0c1f;
+  --border:#2b2740;--border-strong:#3d3856;
+  --text-strong:#ffffff;--text-body:#f5f3fc;--text-soft:#eae6f8;--text-secondary:#ded9ee;--text-muted:#cdc9de;--link:#9fdcff;
+  --ok-bg:#10281f;--ok-border:#1e4d3a;--ok-text:#7ff0c4;
+  --danger-bg:#3a1620;--danger-border:#6b2436;--danger-text:#ffb3c0;
+  --warn-bg:#2e2512;--warn-border:#5c4a1d;--warn-text:#ffd479;--warn-strong:#ffe3a3;
+  --accent-bg:#1b2440;--accent-border:#2f3f6b;--accent-text:#bfdbfe;
+  --purple-bg:#241b3f;--purple-border:#3d2f63;--purple-text:#d8ccff;
+}
+body{background:var(--bg-app)}
+input::placeholder,textarea::placeholder{color:var(--text-muted);opacity:1}
 .sidebar-resizer:hover{background-color:#dbeafe !important}
-.markdown-body{font-size:13px;line-height:1.75;color:#1f2937;word-break:break-word}
+.markdown-body{font-size:13px;line-height:1.75;color:var(--text-strong);word-break:break-word}
 .doc-reader .markdown-body{font-size:14.5px;line-height:1.95}
 .doc-reader .markdown-body p{margin:0 0 14px}
 .doc-reader .markdown-body h1{font-size:22px;margin:4px 0 14px}
@@ -88,35 +116,38 @@ const GLOBAL_CSS = `
 .markdown-body p{margin:0 0 10px}
 .markdown-body h1,.markdown-body h2,.markdown-body h3,.markdown-body h4{margin:16px 0 8px;font-weight:700;line-height:1.35}
 .markdown-body h1{font-size:19px}
-.markdown-body h2{font-size:17px;border-bottom:1px solid #e5e7eb;padding-bottom:4px}
+.markdown-body h2{font-size:17px;border-bottom:1px solid var(--border);padding-bottom:4px}
 .markdown-body h3{font-size:15px}
 .markdown-body h4{font-size:14px}
 .markdown-body ul,.markdown-body ol{margin:8px 0;padding-left:22px}
 .markdown-body li{margin:4px 0}
 .markdown-body li>ul,.markdown-body li>ol{margin:2px 0}
-.markdown-body strong{font-weight:700;color:#111827}
+.markdown-body strong{font-weight:700;color:var(--text-strong)}
 .markdown-body em{font-style:italic}
-.markdown-body hr{border:none;border-top:1px solid #e5e7eb;margin:14px 0}
-.markdown-body blockquote{margin:10px 0;padding:6px 12px;border-left:3px solid #d1d5db;background:#f9fafb;color:#4b5563}
-.markdown-body code{background:#f3f4f6;padding:2px 5px;border-radius:4px;font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.markdown-body hr{border:none;border-top:1px solid var(--border);margin:14px 0}
+.markdown-body blockquote{margin:10px 0;padding:6px 12px;border-left:3px solid var(--border-strong);background:var(--bg-app);color:var(--text-soft)}
+.markdown-body code{background:var(--bg-muted);padding:2px 5px;border-radius:4px;font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .markdown-body pre{background:#0f172a;color:#e5e7eb;padding:12px;border-radius:8px;overflow:auto;margin:10px 0}
 .markdown-body pre code{background:transparent;color:inherit;padding:0;font-size:12px}
 .markdown-body table{border-collapse:collapse;margin:10px 0;font-size:12px;display:block;overflow:auto;max-width:100%}
-.markdown-body th,.markdown-body td{border:1px solid #e5e7eb;padding:6px 10px;text-align:left}
-.markdown-body th{background:#f9fafb;font-weight:600}
-.markdown-body a{color:#2563eb;text-decoration:underline}
+.markdown-body th,.markdown-body td{border:1px solid var(--border);padding:6px 10px;text-align:left}
+.markdown-body th{background:var(--bg-app);font-weight:600}
+.markdown-body a{color:var(--link);text-decoration:underline}
 .hl-term{background:#fef08a;color:#92400e;padding:1px 0;border-radius:0;cursor:pointer;font-weight:600}
 .hl-term:hover{filter:brightness(0.94)}
 .hl-term[data-color="blue"]{background:#bfdbfe;color:#1e3a8a}
 .hl-term[data-color="pink"]{background:#fbcfe8;color:#9d174d}
 .hl-term[data-color="green"]{background:#bbf7d0;color:#14532d}
-.input-grip{background:#d1d5db;transition:background .12s ease}
-[data-testid="input-resize"]:hover .input-grip{background:#9ca3af}
+.input-grip{background:var(--border-strong);transition:background .12s ease}
+[data-testid="input-resize"]:hover .input-grip{background:var(--text-muted)}
 [data-testid="input-resize"]:active .input-grip{background:#2563eb}
 .outline-more{opacity:0;transition:opacity .12s ease}
 .outline-row:hover .outline-more,.outline-more:focus-visible{opacity:.75}
-.outline-more:hover{opacity:1!important;background:#e5e7eb}
+.outline-more:hover{opacity:1!important;background:var(--border)}
 @media (hover:none){.outline-more{opacity:.5}}
+.msg-action{border:none;background:transparent;color:var(--text-secondary);font-size:11px;line-height:1;padding:4px 5px;border-radius:5px;cursor:pointer;white-space:nowrap}
+.msg-action:hover{background:var(--bg-muted);color:var(--text-body)}
+.msg-action[data-danger="1"]:hover{background:var(--danger-bg);color:var(--danger-text)}
 `
 
 /* 系统提示词（想改 AI 人设就改这里） */
@@ -365,6 +396,55 @@ function updateNodeMessage(nodes, nodeId, msgId, updater) {
     }
     return next
   })
+}
+
+// 递归：按序号改/删某条消息。旧存档里的消息可能没有 id，单条操作靠位置更稳
+function updateNodeMessageAt(nodes, nodeId, index, updater) {
+  return nodes.map(n => {
+    let next = n
+    if (n.id === nodeId) {
+      next = {
+        ...n,
+        messages: updater
+          ? n.messages.map((m, i) => (i === index ? updater(m) : m))
+          : n.messages.filter((_, i) => i !== index),
+      }
+    }
+    if (n.children && n.children.length > 0) {
+      next = { ...next, children: updateNodeMessageAt(n.children, nodeId, index, updater) }
+    }
+    return next
+  })
+}
+
+function removeNodeMessageAt(nodes, nodeId, index) {
+  return updateNodeMessageAt(nodes, nodeId, index, null)
+}
+
+// 复制到剪贴板：优先用 navigator.clipboard，失败时退回临时 textarea
+async function copyTextToClipboard(text) {
+  const value = String(text || '')
+  if (!value) return false
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(value)
+      return true
+    }
+  } catch {}
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = value
+    ta.setAttribute('readonly', '')
+    ta.style.position = 'fixed'
+    ta.style.left = '-9999px'
+    document.body.appendChild(ta)
+    ta.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    return ok
+  } catch {
+    return false
+  }
 }
 
 // 递归查找节点 messages
@@ -941,6 +1021,7 @@ function MarkdownView({ text, highlights, onTermClick, onTermContextMenu, onTerm
    ============================================================ */
 
 const SVG_FONT = "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif"
+// 导出到独立 SVG 文件，颜色必须写死：文件离开页面后没有 CSS 变量可用
 const SVG_NODE_STYLES = [
   { fill: '#1d4ed8', stroke: '#1e40af', text: '#ffffff' },
   { fill: '#eff6ff', stroke: '#bfdbfe', text: '#1e3a8a' },
@@ -1918,7 +1999,7 @@ function KnowledgeGraph({ tree, floaters = [], relations = [], view, onViewChang
 
   return (
     <div>
-      <div style={{ border: '1px solid #e5e7eb', borderRadius: '10px', backgroundColor: '#fcfdff', overflow: 'auto', maxHeight: '58vh' }}>
+      <div style={{ border: '1px solid var(--border)', borderRadius: '10px', backgroundColor: '#fcfdff', overflow: 'auto', maxHeight: '58vh' }}>
         <svg
           ref={svgRef}
           data-testid="graph-canvas"
@@ -1941,7 +2022,7 @@ function KnowledgeGraph({ tree, floaters = [], relations = [], view, onViewChang
                 data-to={item.id}
                 d={treeEdgePath(parent, item)}
                 fill="none"
-                stroke={onPath ? '#475569' : '#94a3b8'}
+                stroke={onPath ? '#475569' : 'var(--text-secondary)'}
                 strokeWidth={onPath ? 2 : 1.5}
                 opacity={active && !onPath ? 0.3 : 1}
               />
@@ -1980,7 +2061,7 @@ function KnowledgeGraph({ tree, floaters = [], relations = [], view, onViewChang
                 {/* 透明加粗的命中层：细虚线不好按住，拖它就能把线拉弯 */}
                 <path data-testid="graph-relation-hit" d={geo.d} fill="none" stroke="transparent" strokeWidth={16} style={{ pointerEvents: 'stroke' }} />
                 <g transform={`translate(${geo.mid.x}, ${geo.mid.y})`} style={{ pointerEvents: 'all' }}>
-                  <rect x={-17} y={-9} width={34} height={18} rx={9} fill="#ffffff" stroke={rel.color} strokeWidth="1" opacity="0.95" />
+                  <rect x={-17} y={-9} width={34} height={18} rx={9} fill="var(--bg-card)" stroke={rel.color} strokeWidth="1" opacity="0.95" />
                   <text textAnchor="middle" dominantBaseline="central" fontSize="11" fill={rel.color}>{rel.type}</text>
                 </g>
               </g>
@@ -2054,7 +2135,7 @@ function KnowledgeGraph({ tree, floaters = [], relations = [], view, onViewChang
                 onClick={e => { e.stopPropagation(); toggleCollapse(item.id) }}
               >
                 <title>{isCollapsed ? `展开 ${item.hidden} 个子节点` : '收起这棵子树'}</title>
-                <circle cx={bx} cy={by} r={9} fill="#ffffff" stroke="#c4b5fd" strokeWidth="1.2" />
+                <circle cx={bx} cy={by} r={9} fill="var(--bg-card)" stroke="#c4b5fd" strokeWidth="1.2" />
                 <text
                   x={bx}
                   y={by}
@@ -2074,7 +2155,7 @@ function KnowledgeGraph({ tree, floaters = [], relations = [], view, onViewChang
 
       {floaters.length > 0 && (
         <div data-testid="graph-floaters" style={{ marginTop: '10px', display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
-          <span style={{ fontSize: '11px', color: '#9ca3af' }}>没归入层级：</span>
+          <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>没归入层级：</span>
           {floaters.map(item => (
             <span
               key={item.id}
@@ -2085,9 +2166,9 @@ function KnowledgeGraph({ tree, floaters = [], relations = [], view, onViewChang
                 cursor: 'pointer',
                 padding: '4px 12px',
                 borderRadius: '999px',
-                border: `1px dashed ${selectedId === item.id ? '#475569' : '#cbd5e1'}`,
-                backgroundColor: selectedId === item.id ? '#eef2f7' : '#f8fafc',
-                color: '#64748b',
+                border: `1px dashed ${selectedId === item.id ? '#475569' : 'var(--text-muted)'}`,
+                backgroundColor: selectedId === item.id ? '#eef2f7' : 'var(--bg-subtle)',
+                color: 'var(--text-secondary)',
                 fontSize: '13px',
                 lineHeight: 1.5,
               }}
@@ -2099,27 +2180,27 @@ function KnowledgeGraph({ tree, floaters = [], relations = [], view, onViewChang
       )}
 
       {selected ? (
-        <div data-testid="graph-detail" style={{ marginTop: '10px', padding: '12px 14px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', display: 'flex', gap: '10px', alignItems: 'flex-start' }}>
-          <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: selected.depth == null ? '#94a3b8' : SVG_NODE_STYLES[Math.min(selected.depth, SVG_NODE_STYLES.length - 1)].stroke, marginTop: '6px', flexShrink: 0 }} />
+        <div data-testid="graph-detail" style={{ marginTop: '10px', padding: '12px 14px', backgroundColor: 'var(--bg-subtle)', border: '1px solid #e2e8f0', borderRadius: '10px', display: 'flex', gap: '10px', alignItems: 'flex-start' }}>
+          <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: selected.depth == null ? 'var(--text-secondary)' : SVG_NODE_STYLES[Math.min(selected.depth, SVG_NODE_STYLES.length - 1)].stroke, marginTop: '6px', flexShrink: 0 }} />
           <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: '13px', fontWeight: 600, color: '#1f2937' }}>
+            <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-strong)' }}>
               {selected.label}
-              <span style={{ marginLeft: '8px', fontSize: '11px', fontWeight: 500, color: '#6b7280' }}>
+              <span style={{ marginLeft: '8px', fontSize: '11px', fontWeight: 500, color: 'var(--text-secondary)' }}>
                 {selected.depth == null ? '未归类' : `第 ${selected.depth + 1} 层`}
               </span>
             </div>
-            <div style={{ fontSize: '12px', color: '#4b5563', marginTop: '3px', lineHeight: 1.7 }}>{selected.note || '模型没有给这个名词写解释。'}</div>
+            <div style={{ fontSize: '12px', color: 'var(--text-soft)', marginTop: '3px', lineHeight: 1.7 }}>{selected.note || '模型没有给这个名词写解释。'}</div>
             {selectedRelations.length > 0 && (
               <div data-testid="graph-relations" style={{ marginTop: 6, display: 'grid', gap: '3px' }}>
                 {selectedRelations.map(rel => {
                   const outgoing = rel.fromId === selected.id
                   const other = allById.get(outgoing ? rel.toId : rel.fromId)
                   return (
-                    <div key={rel.id} data-testid="graph-relation-item" style={{ fontSize: '12px', color: '#4b5563' }}>
+                    <div key={rel.id} data-testid="graph-relation-item" style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
                       <span style={{ color: rel.color, fontWeight: 600 }}>{rel.type}</span>
-                      <span style={{ margin: '0 5px', color: '#94a3b8' }}>{outgoing ? '→' : '←'}</span>
+                      <span style={{ margin: '0 5px', color: 'var(--text-secondary)' }}>{outgoing ? '→' : '←'}</span>
                       <span style={{ fontWeight: 500 }}>{other?.label || ''}</span>
-                      {rel.note ? <span style={{ color: '#9ca3af' }}>：{rel.note}</span> : null}
+                      {rel.note ? <span style={{ color: 'var(--text-muted)' }}>：{rel.note}</span> : null}
                     </div>
                   )
                 })}
@@ -2128,7 +2209,7 @@ function KnowledgeGraph({ tree, floaters = [], relations = [], view, onViewChang
           </div>
         </div>
       ) : (
-        <div style={{ marginTop: '8px', fontSize: '11px', color: '#9ca3af' }}>
+        <div style={{ marginTop: '8px', fontSize: '11px', color: 'var(--text-muted)' }}>
           拖动节点摆位置，按住虚线拖动可以把它拉弯，点节点右上角的小圆收起子树；点节点看解释。
           {liveRelations.length > 0 && '彩色虚线是额外的概念关系，点节点看关系说明。'}
           {floaters.length > 0 && '虚线框里的词没有归入层级，模型没想好放哪，先让它们飘在外面。'}
@@ -2315,6 +2396,38 @@ export default function Home() {
   // 纯本地：大纲、对话、界面状态都写在 localStorage，不经过任何服务端。
   // API Key 同样只留在浏览器，不进存档也不上传。
   const [hydrated, setHydrated] = useState(false)
+
+  // ===== 亮暗主题 =====
+  // 默认跟随系统；点按钮按「跟随系统 → 亮色 → 深色」循环，选择只留在浏览器本地。
+  const [themeMode, setThemeMode] = useState('system')
+  const [systemDark, setSystemDark] = useState(false)
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY)
+      if (saved === 'light' || saved === 'dark' || saved === 'system') setThemeMode(saved)
+    } catch {}
+    if (typeof window === 'undefined' || !window.matchMedia) return
+    const mq = window.matchMedia('(prefers-color-scheme: dark)')
+    const sync = () => setSystemDark(mq.matches)
+    sync()
+    if (mq.addEventListener) {
+      mq.addEventListener('change', sync)
+      return () => mq.removeEventListener('change', sync)
+    }
+    mq.addListener(sync)
+    return () => mq.removeListener(sync)
+  }, [])
+  const darkTheme = themeMode === 'dark' || (themeMode === 'system' && systemDark)
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', darkTheme ? 'dark' : 'light')
+  }, [darkTheme])
+  function cycleTheme() {
+    const next = themeMode === 'system' ? 'light' : themeMode === 'light' ? 'dark' : 'system'
+    setThemeMode(next)
+    try { localStorage.setItem(THEME_STORAGE_KEY, next) } catch {}
+  }
+  const themeIcon = themeMode === 'system' ? '🖥️' : themeMode === 'light' ? '☀️' : '🌙'
+  const themeLabel = themeMode === 'system' ? '跟随系统' : themeMode === 'light' ? '亮色模式' : '深色模式'
 
   function normalizeTree(list) {
   if (!Array.isArray(list)) return []
@@ -2840,6 +2953,20 @@ function applySavedState(saved) {
     if (!e.target.closest('.marker-btn')) { setMarkerPos(null); setSelectionCtx(null) }
   }
 
+  // 划词浮条上的「复制」：只写剪贴板，不改动正文与高亮
+  async function copySelection() {
+    if (!selectedText) return
+    await copyTextToClipboard(selectedText)
+    setMarkerPos(null)
+    setSelectionCtx(null)
+    window.getSelection()?.removeAllRanges()
+  }
+
+  // 高亮词右键菜单里的「复制」：复制这段高亮对应的原文，高亮本身不动
+  async function copyTermText(text) {
+    await copyTextToClipboard(text)
+  }
+
   function markText(color = 'yellow') {
     if (!selectedText) return
     const ctx = selectionCtx
@@ -3172,33 +3299,15 @@ function applySavedState(saved) {
     return results
   }
 
-  async function sendMessage(tabId, text, attachment = null) {
-    if (!text.trim() || !tabId) return
-    if (!apiKey && llmConfig.provider !== 'ollama') { setShowSettings(true); return }
-
-    const userText = text.trim()
-    // 进消息的附件不含原图；原图只在这一次请求里用
-    const att = storedAttachment(attachment)
-    const visionUrl = att && att.mode === 'vision' && attachment?.dataUrl ? attachment.dataUrl : ''
-    const tempId = 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)
-    // 提问前先算好这条支线要带哪些上级记忆（纯计算，不请求）
+  // 把「已有对话 + 本次提问」发给模型，流式结果写进 targetMsgId 对应的气泡。
+  async function runChat(tabId, { historyMessages = [], userText = '', attachment = null, visionUrl = '', targetMsgId }) {
+    // 支线记忆 + 早期要点：长对话先压成要点（有缓存就直接用，不重复调用模型）
     const branchPlan = branchMemoryPlan(outline, tabId)
-
-    // 历史上下文：最近几轮原文 + 更早的早期要点，避免长对话无限膨胀
-    const completed = findMessages(outline, tabId)
-      .filter(m => !m.loading && !m.error && !m.streaming)
-    const { recent, earlyTurns } = planHistoryWindow(completed)
-    const history = recent.map(m => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: messageContent(m) }))
-
-    // 1) 立即上屏：用户消息 + 流式占位气泡
-    setOutline(prev => appendMessages(prev, tabId, [
-      { role: 'user', text: userText, ...(att ? { attachment: att } : {}) },
-      { role: 'ai', text: '', loading: true, streaming: true, id: tempId }
-    ]))
-
-    // 2) 支线记忆 + 早期要点：长对话先压成要点（有缓存就直接用，不重复调用模型）
     const digests = await ensureBranchDigests(branchPlan)
     const memoryBlock = buildBranchMemoryBlock(branchPlan, digests)
+    const { recent, earlyTurns } = planHistoryWindow(historyMessages)
+    const history = recent.map(m => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: messageContent(m) }))
+
     const earlyMemo = await ensureHistoryDigest(tabId, earlyTurns)
     const earlyBlock = earlyMemo
       ? `【本节点早期讨论】\n${earlyMemo}\n（以上是更早的对话，最近几轮原文附在后面；两者冲突时以原文为准）`
@@ -3216,27 +3325,66 @@ function applySavedState(saved) {
               { type: 'text', text: userText },
               { type: 'image_url', image_url: { url: visionUrl } },
             ]
-          : att && att.text
-            ? `${userText}\n\n【附件：${att.name}】\n${att.text}`
+          : attachment && attachment.text
+            ? `${userText}\n\n【附件：${attachment.name}】\n${attachment.text}`
             : userText,
-      }
+      },
     ]
 
     try {
       await streamChat(messages, apiKey, delta => {
-        setOutline(prev => updateNodeMessage(prev, tabId, tempId, m => ({
+        setOutline(prev => updateNodeMessage(prev, tabId, targetMsgId, m => ({
           ...m, text: (m.text || '') + delta, loading: false
         })))
       }, llmConfig)
-      setOutline(prev => updateNodeMessage(prev, tabId, tempId, m => ({
+      setOutline(prev => updateNodeMessage(prev, tabId, targetMsgId, m => ({
         ...m, loading: false, streaming: false
       })))
     } catch (err) {
-      setOutline(prev => updateNodeMessage(prev, tabId, tempId, m => ({
+      setOutline(prev => updateNodeMessage(prev, tabId, targetMsgId, m => ({
         ...m, loading: false, streaming: false, error: true,
         text: `❌ 请求失败：${explainChatError(err)}`
       })))
     }
+  }
+
+  async function sendMessage(tabId, text, attachment = null) {
+    if (!text.trim() || !tabId) return
+    if (!apiKey && llmConfig.provider !== 'ollama') { setShowSettings(true); return }
+
+    const userText = text.trim()
+    // 进消息的附件不含原图；原图只在这一次请求里用
+    const att = storedAttachment(attachment)
+    const visionUrl = att && att.mode === 'vision' && attachment?.dataUrl ? attachment.dataUrl : ''
+    const tempId = 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)
+    // 历史上下文：最近几轮原文 + 更早的早期要点，避免长对话无限膨胀
+    const completed = findMessages(outline, tabId)
+      .filter(m => !m.loading && !m.error && !m.streaming)
+
+    // 立即上屏：用户消息 + 流式占位气泡
+    setOutline(prev => appendMessages(prev, tabId, [
+      { role: 'user', text: userText, ...(att ? { attachment: att } : {}) },
+      { role: 'ai', text: '', loading: true, streaming: true, id: tempId }
+    ]))
+
+    await runChat(tabId, { historyMessages: completed, userText, attachment: att, visionUrl, targetMsgId: tempId })
+  }
+
+  // 删除单条消息：只移除这一条，并清掉挂在它上面的高亮
+  function deleteMessage(tabId, index) {
+    const messages = findMessages(outline, tabId)
+    const msg = messages[index]
+    if (!msg) return
+    // 旧存档里的消息可能没有 id，高亮按「i+序号」记录；删掉一条后要把后面的序号前移
+    const oldMid = msg.id || ('i' + index)
+    const remap = new Map()
+    messages.forEach((m, j) => {
+      if (j > index && !m.id) remap.set('i' + j, 'i' + (j - 1))
+    })
+    setHighlights(prev => prev
+      .filter(h => h.msgId !== oldMid)
+      .map(h => (remap.has(h.msgId) ? { ...h, msgId: remap.get(h.msgId) } : h)))
+    setOutline(prev => removeNodeMessageAt(prev, tabId, index))
   }
 
   // ===== 🕸️ 生成知识图谱：让模型吐结构化 nodes/edges，前端画成关系图 =====
@@ -3439,43 +3587,48 @@ function applySavedState(saved) {
   const graphScopeTerms = collectAllNames(graphScope.nodes).size
 
   return (
-    <div data-hydrated={hydrated ? 'true' : 'false'} style={{ display: 'flex', height: '100vh', backgroundColor: '#f9fafb' }} onMouseDown={handleMouseDown} onMouseUp={handleMouseUp}>
+    <div data-hydrated={hydrated ? 'true' : 'false'} style={{ display: 'flex', height: '100vh', backgroundColor: 'var(--bg-app)' }} onMouseDown={handleMouseDown} onMouseUp={handleMouseUp}>
       <style dangerouslySetInnerHTML={{ __html: GLOBAL_CSS }} />
 
       {/* ===== 左侧大纲 ===== */}
       <aside data-testid="outline" data-collapsed={outlineCollapsed ? 'true' : 'false'} style={{
         width: outlineCollapsed ? SIDEBAR_COLLAPSED : outlineWidth,
-        backgroundColor: 'white',
-        borderRight: '1px solid #e5e7eb',
+        backgroundColor: 'var(--bg-card)',
+        borderRight: '1px solid var(--border)',
         display: 'flex', flexDirection: 'column', flexShrink: 0, overflow: 'hidden',
         transition: resizingSidebar ? 'none' : 'width 0.18s ease',
       }}>
         {outlineCollapsed ? (
           <div data-testid="outline-rail" style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', paddingTop: '10px', gap: '10px' }}>
             <button data-testid="sidebar-expand" onClick={() => setOutlineCollapsed(false)} title="展开大纲"
-              style={{ width: '22px', height: '22px', padding: 0, border: '1px solid #e5e7eb', borderRadius: '6px', backgroundColor: 'white', color: '#6b7280', fontSize: '12px', lineHeight: 1, cursor: 'pointer' }}>»</button>
+              style={{ width: '22px', height: '22px', padding: 0, border: '1px solid var(--border)', borderRadius: '6px', backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', fontSize: '12px', lineHeight: 1, cursor: 'pointer' }}>»</button>
             <button data-testid="sidebar-search-open" title="搜索" onClick={() => { setOutlineCollapsed(false); setTimeout(() => searchInputRef.current?.focus(), 0) }}
-              style={{ width: '22px', height: '22px', padding: 0, border: '1px solid #e5e7eb', borderRadius: '6px', backgroundColor: 'white', color: '#6b7280', fontSize: '11px', lineHeight: 1, cursor: 'pointer' }}>🔍</button>
-            <div style={{ writingMode: 'vertical-rl', fontSize: '11px', color: '#9ca3af', letterSpacing: '0.18em', userSelect: 'none' }}>学习大纲</div>
+              style={{ width: '22px', height: '22px', padding: 0, border: '1px solid var(--border)', borderRadius: '6px', backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', fontSize: '11px', lineHeight: 1, cursor: 'pointer' }}>🔍</button>
+            <div style={{ writingMode: 'vertical-rl', fontSize: '11px', color: 'var(--text-muted)', letterSpacing: '0.18em', userSelect: 'none' }}>学习大纲</div>
+            <button data-testid="theme-toggle" data-theme-mode={themeMode} onClick={cycleTheme}
+              title={`切换外观（当前：${themeLabel}）`}
+              style={{ marginTop: 'auto', marginBottom: '10px', width: '24px', height: '24px', padding: 0, border: '1px solid var(--border)', borderRadius: '6px', backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', fontSize: '12px', lineHeight: 1, cursor: 'pointer' }}>
+              {themeIcon}
+            </button>
           </div>
         ) : (
         <>
         <div style={{ padding: '16px 8px 0', flexShrink: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', paddingLeft: '8px' }}>
-            <h2 style={{ fontSize: '12px', fontWeight: 'bold', color: '#6b7280', margin: 0, letterSpacing: '0.05em' }}>学习大纲</h2>
+            <h2 style={{ fontSize: '12px', fontWeight: 'bold', color: 'var(--text-secondary)', margin: 0, letterSpacing: '0.05em' }}>学习大纲</h2>
             <button data-testid="sidebar-collapse" onClick={() => setOutlineCollapsed(true)} title="折叠大纲"
-              style={{ width: '22px', height: '22px', padding: 0, border: '1px solid #e5e7eb', borderRadius: '6px', backgroundColor: 'white', color: '#6b7280', fontSize: '12px', lineHeight: 1, cursor: 'pointer' }}>«</button>
+              style={{ width: '22px', height: '22px', padding: 0, border: '1px solid var(--border)', borderRadius: '6px', backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', fontSize: '12px', lineHeight: 1, cursor: 'pointer' }}>«</button>
           </div>
 
           <button data-testid="new-chat" onClick={() => { setWelcome(true); changeSearchQuery('') }} title="开启一段自由对话"
             style={{
               width: 'calc(100% - 16px)', margin: '0 8px 10px', padding: '8px 12px', boxSizing: 'border-box',
               display: 'flex', alignItems: 'center', gap: '8px',
-              border: '1px solid #e5e7eb', borderRadius: '8px', backgroundColor: welcome ? '#eff6ff' : 'white',
-              color: welcome ? '#1d4ed8' : '#374151', fontSize: '13px', fontWeight: 500, cursor: 'pointer', textAlign: 'left'
+              border: '1px solid var(--border)', borderRadius: '8px', backgroundColor: welcome ? 'var(--accent-bg)' : 'var(--bg-card)',
+              color: welcome ? 'var(--accent-text)' : 'var(--text-body)', fontSize: '13px', fontWeight: 500, cursor: 'pointer', textAlign: 'left'
             }}
-            onMouseEnter={e => { if (!welcome) e.currentTarget.style.backgroundColor = '#f9fafb' }}
-            onMouseLeave={e => { if (!welcome) e.currentTarget.style.backgroundColor = 'white' }}>
+            onMouseEnter={e => { if (!welcome) e.currentTarget.style.backgroundColor = 'var(--bg-app)' }}
+            onMouseLeave={e => { if (!welcome) e.currentTarget.style.backgroundColor = 'var(--bg-card)' }}>
             <span style={{ fontSize: '15px', lineHeight: 1 }}>＋</span> 新建对话
           </button>
 
@@ -3489,12 +3642,12 @@ function applySavedState(saved) {
                   if (e.key === 'Enter' && searchResults.length > 0) { e.preventDefault(); jumpToSearchResult(searchResults[0]) }
                 }}
                 placeholder="搜索节点或聊天记录…"
-                style={{ width: '100%', boxSizing: 'border-box', border: '1px solid #e5e7eb', borderRadius: '8px', padding: '6px 26px 6px 10px', fontSize: '12px', color: '#1f2937', backgroundColor: '#f9fafb', outline: 'none' }} />
+                style={{ width: '100%', boxSizing: 'border-box', border: '1px solid var(--border)', borderRadius: '8px', padding: '6px 26px 6px 10px', fontSize: '12px', color: 'var(--text-strong)', backgroundColor: 'var(--bg-app)', outline: 'none' }} />
               {searchQuery ? (
                 <span data-testid="search-clear" onClick={() => changeSearchQuery('')} title="清空搜索"
-                  style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', color: '#9ca3af', fontSize: '11px', cursor: 'pointer' }}>✕</span>
+                  style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', fontSize: '11px', cursor: 'pointer' }}>✕</span>
               ) : (
-                <span style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', color: '#cbd5e1', fontSize: '10px' }}>⌘K</span>
+                <span style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', fontSize: '10px' }}>⌘K</span>
               )}
             </div>
           </div>
@@ -3505,21 +3658,21 @@ function applySavedState(saved) {
           <div style={{ flex: '0 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', margin: '0 8px 12px' }}>
           <div ref={searchPanelRef} data-testid="search-panel" style={{
             display: 'flex', flexDirection: 'column', minHeight: 0, maxHeight: '100%',
-            border: '1px solid #e5e7eb', borderRadius: '8px',
-            backgroundColor: 'white', overflow: 'hidden'
+            border: '1px solid var(--border)', borderRadius: '8px',
+            backgroundColor: 'var(--bg-card)', overflow: 'hidden'
           }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '7px 10px', backgroundColor: '#f9fafb', borderBottom: '1px solid #f3f4f6', flexShrink: 0 }}>
-              <div style={{ fontSize: '11px', color: '#6b7280' }}>
-                <span style={{ fontWeight: 600, color: '#374151' }}>搜索结果</span>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '7px 10px', backgroundColor: 'var(--bg-app)', borderBottom: '1px solid var(--bg-muted)', flexShrink: 0 }}>
+              <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                <span style={{ fontWeight: 600, color: 'var(--text-body)' }}>搜索结果</span>
                 <span data-testid="search-count" style={{ marginLeft: '6px' }}>{searchResults.length} 条</span>
-                {searchResults.length > 0 && <span data-testid="search-shown" style={{ marginLeft: '4px', color: '#9ca3af' }}>· 已显示 {visibleResults.length}</span>}
+                {searchResults.length > 0 && <span data-testid="search-shown" style={{ marginLeft: '4px', color: 'var(--text-muted)' }}>· 已显示 {visibleResults.length}</span>}
               </div>
               <button data-testid="search-back" onClick={() => changeSearchQuery('')} title="返回大纲"
-                style={{ padding: 0, width: '18px', height: '18px', border: 'none', borderRadius: '4px', backgroundColor: 'transparent', color: '#9ca3af', fontSize: '11px', cursor: 'pointer' }}>✕</button>
+                style={{ padding: 0, width: '18px', height: '18px', border: 'none', borderRadius: '4px', backgroundColor: 'transparent', color: 'var(--text-muted)', fontSize: '11px', cursor: 'pointer' }}>✕</button>
             </div>
 
             {searchResults.length === 0 ? (
-              <div data-testid="search-empty" style={{ padding: '26px 10px', textAlign: 'center', fontSize: '11px', color: '#9ca3af' }}>没有匹配的内容</div>
+              <div data-testid="search-empty" style={{ padding: '26px 10px', textAlign: 'center', fontSize: '11px', color: 'var(--text-muted)' }}>没有匹配的内容</div>
             ) : (
               <div style={{ flex: '0 1 auto', minHeight: 0, display: 'flex' }}>
                 <div ref={searchListRef} data-testid="search-results" onScroll={e => {
@@ -3529,16 +3682,16 @@ function applySavedState(saved) {
                   {visibleResults.map(r => (
                     <div key={r.key} data-testid="search-result" data-result-type={r.type} data-node-name={r.path[r.path.length - 1]}
                       onClick={() => jumpToSearchResult(r)}
-                      style={{ padding: '6px 10px', cursor: 'pointer', borderBottom: '1px solid #f3f4f6' }}
-                      onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f9fafb'}
-                      onMouseLeave={e => e.currentTarget.style.backgroundColor = 'white'}>
-                      <div style={{ fontSize: '11px', color: '#374151', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      style={{ padding: '6px 10px', cursor: 'pointer', borderBottom: '1px solid var(--bg-muted)' }}
+                      onMouseEnter={e => e.currentTarget.style.backgroundColor = 'var(--bg-app)'}
+                      onMouseLeave={e => e.currentTarget.style.backgroundColor = 'var(--bg-card)'}>
+                      <div style={{ fontSize: '11px', color: 'var(--text-body)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         <span style={{ marginRight: '4px' }}>{r.type === 'node' ? '📄' : r.role === 'user' ? '🙋' : '🤖'}</span>
-                        <span style={{ color: '#6b7280' }}>{r.path.slice(0, -1).map(x => displayPathName(x) + ' / ').join('')}</span>
+                        <span style={{ color: 'var(--text-secondary)' }}>{r.path.slice(0, -1).map(x => displayPathName(x) + ' / ').join('')}</span>
                         <span style={{ fontWeight: 600 }}>{displayPathName(r.path[r.path.length - 1])}</span>
                       </div>
                       {r.snippet && (
-                        <div style={{ fontSize: '11px', color: '#9ca3af', lineHeight: 1.5, marginTop: '2px', wordBreak: 'break-word' }}>
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)', lineHeight: 1.5, marginTop: '2px', wordBreak: 'break-word' }}>
                           {splitByKeyword(r.snippet, searchQuery).map((part, i) => part.hit
                             ? <mark key={i} style={{ backgroundColor: '#fef08a', color: '#92400e', padding: '0 1px', borderRadius: '2px' }}>{part.text}</mark>
                             : <span key={i}>{part.text}</span>)}
@@ -3548,7 +3701,7 @@ function applySavedState(saved) {
                   ))}
                   {visibleResults.length < searchResults.length && (
                     <button data-testid="search-more" onClick={() => setSearchLimit(n => n + SEARCH_PAGE_SIZE)}
-                      style={{ display: 'block', width: '100%', padding: '8px 10px', border: 'none', borderTop: '1px solid #f3f4f6', backgroundColor: '#fafafa', color: '#2563eb', fontSize: '11px', cursor: 'pointer' }}>
+                      style={{ display: 'block', width: '100%', padding: '8px 10px', border: 'none', borderTop: '1px solid var(--bg-muted)', backgroundColor: 'var(--bg-subtle)', color: 'var(--link)', fontSize: '11px', cursor: 'pointer' }}>
                       加载更多（还有 {searchResults.length - visibleResults.length} 条）
                     </button>
                   )}
@@ -3565,7 +3718,7 @@ function applySavedState(saved) {
                     const thumbTop = scrollable ? (top / (height - view)) * maxTop : 0
                     return <div style={{
                       position: 'absolute', left: '2px', right: '2px', top: `${thumbTop}px`, height: `${Math.max(18, thumbH)}px`,
-                      borderRadius: '3px', backgroundColor: scrollable ? '#94a3b8' : '#dde3ea'
+                      borderRadius: '3px', backgroundColor: scrollable ? 'var(--text-secondary)' : '#dde3ea'
                     }} />
                   })()}
                 </div>
@@ -3581,7 +3734,7 @@ function applySavedState(saved) {
           overflowY: 'auto', flex: 1, minHeight: 0
         }}>
           {outline.length === 0 && !isSearching && (
-            <div data-testid="outline-empty" style={{ padding: '16px 10px', fontSize: '12px', lineHeight: 1.9, color: '#9ca3af' }}>
+            <div data-testid="outline-empty" style={{ padding: '16px 10px', fontSize: '12px', lineHeight: 1.9, color: 'var(--text-muted)' }}>
               还没有话题。<br />在右侧输入框里提问，第一条会自动成为大纲的根节点。
             </div>
           )}
@@ -3596,30 +3749,39 @@ function applySavedState(saved) {
             collapsedIds={collapsedIds} onToggleCollapse={toggleCollapse}
           />
         </div>
-        <div style={{ padding: '12px 8px', borderTop: '1px solid #e5e7eb', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          <div style={{ fontSize: '11px', color: '#9ca3af', lineHeight: 1.6 }}>
+        <div style={{ padding: '12px 8px', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div style={{ fontSize: '11px', color: 'var(--text-muted)', lineHeight: 1.6 }}>
             存档只保存在这台浏览器里
           </div>
           <button onClick={() => setShowSettings(true)} style={{
-            width: '100%', padding: '9px 16px', backgroundColor: apiKey ? '#ecfdf5' : '#fef2f2',
-            color: apiKey ? '#059669' : '#dc2626', border: '1px solid', borderRadius: '8px',
-            borderColor: apiKey ? '#a7f3d0' : '#fecaca',
+            width: '100%', padding: '9px 16px', backgroundColor: apiKey ? 'var(--ok-bg)' : 'var(--danger-bg)',
+            color: apiKey ? 'var(--ok-text)' : 'var(--danger-text)', border: '1px solid', borderRadius: '8px',
+            borderColor: apiKey ? 'var(--ok-border)' : 'var(--danger-border)',
             fontSize: '13px', fontWeight: '500', cursor: 'pointer',
             display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px'
           }}>
             {apiKey || llmConfig.provider === 'ollama' ? '✅ API 已配置' : '⚙️ 设置 API Key'}
           </button>
           <button data-testid="generate-graph" onClick={() => generateGraph()} style={{ width: '100%', padding: '10px 16px', backgroundColor: '#7c3aed', color: 'white', border: 'none', borderRadius: '8px', fontSize: '14px', fontWeight: '500', cursor: 'pointer' }}
-            onMouseEnter={e => e.target.style.backgroundColor = '#6d28d9'} onMouseLeave={e => e.target.style.backgroundColor = '#7c3aed'}>
+            onMouseEnter={e => e.target.style.backgroundColor = 'var(--purple-text)'} onMouseLeave={e => e.target.style.backgroundColor = '#7c3aed'}>
             生成知识图谱
           </button>
           <div data-testid="graph-hint" data-scope={graphScope.key} data-terms={graphScopeTerms}
-            style={{ fontSize: '11px', color: '#6b7280', lineHeight: 1.6, textAlign: 'center' }}>
+            style={{ fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.6, textAlign: 'center' }}>
             <div>{`范围：${graphScope.label}（${graphScopeTerms} 个名词）`}</div>
-            <div style={{ color: '#9ca3af' }}>
+            <div style={{ color: 'var(--text-muted)' }}>
               {graph.cache && graph.cache[graphScope.key] ? '没变就直接打开上次的图' : '按这一枝生成层级框架'}
             </div>
           </div>
+          {/* 左下角：外观切换，默认跟随系统 */}
+          <button data-testid="theme-toggle" data-theme-mode={themeMode} onClick={cycleTheme}
+            title={`切换外观（当前：${themeLabel}）`}
+            style={{ width: '100%', padding: '7px 12px', backgroundColor: 'var(--bg-card)', color: 'var(--text-soft)',
+              border: '1px solid var(--border)', borderRadius: '8px', fontSize: '12px', cursor: 'pointer',
+              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+            <span style={{ fontSize: '13px', lineHeight: 1 }}>{themeIcon}</span>
+            <span>{themeLabel}</span>
+          </button>
         </div>
         </>
         )}
@@ -3643,7 +3805,7 @@ function applySavedState(saved) {
             onDocImport={file => importDocument(file, null)} docBusy={docBusy} docError={docError} />
         ) : (
         <>
-        <div ref={tabsBarRef} style={{ display: 'flex', backgroundColor: '#f3f4f6', borderBottom: '1px solid #e5e7eb', padding: '8px 8px 0 8px', gap: '4px', overflowX: 'auto', flexShrink: 0 }}>
+        <div ref={tabsBarRef} style={{ display: 'flex', backgroundColor: 'var(--bg-muted)', borderBottom: '1px solid var(--border)', padding: '8px 8px 0 8px', gap: '4px', overflowX: 'auto', flexShrink: 0 }}>
           {openTabs.map(tabId => {
             const name = plainName(findNodeName(outline, tabId))
             const isActive = panes.some(p => p.id === activePaneId && p.tabId === tabId)
@@ -3651,16 +3813,16 @@ function applySavedState(saved) {
             return (
               <div key={tabId} data-testid="tab" data-tab-name={name} onMouseDown={(e) => handleTabMouseDown(e, tabId)} style={{
                 display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 12px', borderRadius: '8px 8px 0 0',
-                backgroundColor: isActive ? 'white' : 'transparent',
-                border: isActive ? '1px solid #e5e7eb' : '1px solid transparent',
-                borderBottom: isActive ? '1px solid white' : '1px solid transparent',
-                fontSize: '13px', color: isActive ? '#1d4ed8' : '#6b7280',
+                backgroundColor: isActive ? 'var(--bg-card)' : 'transparent',
+                border: isActive ? '1px solid var(--border)' : '1px solid transparent',
+                borderBottom: isActive ? '1px solid var(--bg-card)' : '1px solid transparent',
+                fontSize: '13px', color: isActive ? 'var(--accent-text)' : 'var(--text-secondary)',
                 cursor: isDraggingThis ? 'grabbing' : 'pointer', fontWeight: isActive ? '500' : '400',
                 marginTop: isActive ? '0' : '4px', opacity: isDraggingThis ? 0.6 : 1, userSelect: 'none'
               }}>
                 <span>{name}</span>
-                <span data-testid="tab-close" onClick={(e) => closeTab(tabId, e)} onMouseDown={e => e.stopPropagation()} style={{ fontSize: '14px', color: '#9ca3af', padding: '0 2px', borderRadius: '4px' }}
-                  onMouseEnter={e => e.target.style.backgroundColor = '#fee2e2'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>×</span>
+                <span data-testid="tab-close" onClick={(e) => closeTab(tabId, e)} onMouseDown={e => e.stopPropagation()} style={{ fontSize: '14px', color: 'var(--text-muted)', padding: '0 2px', borderRadius: '4px' }}
+                  onMouseEnter={e => e.target.style.backgroundColor = 'var(--danger-bg)'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>×</span>
               </div>
             )
           })}
@@ -3683,6 +3845,7 @@ function applySavedState(saved) {
               onTermContextMenu={(mark, e) => openTermMenu(mark, e, pane.tabId)}
               onTermDoubleClick={(mark, e) => handleTermDoubleClick(mark, e, pane.tabId)}
               onSend={(text, attachment) => sendMessage(pane.tabId, text, attachment)}
+              onDeleteMessage={index => deleteMessage(pane.tabId, index)}
               isPaneDragging={paneDrag?.dragId === pane.id && paneDrag?.active}
               isPaneDropTarget={paneDrag?.active && paneDrag?.overId === pane.id && paneDrag?.dragId !== pane.id}
               onPaneDragStart={handlePaneDragStart}
@@ -3705,16 +3868,16 @@ function applySavedState(saved) {
           ))}
 
           {panes.length === 2 && (
-            <div data-testid="split-divider" onMouseDown={handleDividerDown} style={{ width: 4, cursor: 'col-resize', backgroundColor: draggingDivider ? '#2563eb' : '#e5e7eb', flexShrink: 0 }} />
+            <div data-testid="split-divider" onMouseDown={handleDividerDown} style={{ width: 4, cursor: 'col-resize', backgroundColor: draggingDivider ? '#2563eb' : 'var(--border)', flexShrink: 0 }} />
           )}
 
           {tabDrag?.mode === 'split' && (
             <>
-              <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: '50%', backgroundColor: tabDrag.dropSide === 'left' ? 'rgba(37,99,235,0.15)' : 'rgba(0,0,0,0.02)', border: tabDrag.dropSide === 'left' ? '2px dashed #2563eb' : 'none', zIndex: 200, pointerEvents: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <span style={{ color: '#1d4ed8', fontWeight: 'bold', backgroundColor: 'white', padding: '4px 10px', borderRadius: '6px' }}>← 放到左侧分屏</span>
+              <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: '50%', backgroundColor: tabDrag.dropSide === 'left' ? 'rgba(37,99,235,0.15)' : 'rgba(255,255,255,0.06)', border: tabDrag.dropSide === 'left' ? '2px dashed #2563eb' : 'none', zIndex: 200, pointerEvents: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <span style={{ color: 'var(--accent-text)', fontWeight: 'bold', backgroundColor: 'var(--bg-card)', padding: '4px 10px', borderRadius: '6px' }}>← 放到左侧分屏</span>
               </div>
-              <div style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: '50%', backgroundColor: tabDrag.dropSide === 'right' ? 'rgba(37,99,235,0.15)' : 'rgba(0,0,0,0.02)', border: tabDrag.dropSide === 'right' ? '2px dashed #2563eb' : 'none', zIndex: 200, pointerEvents: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <span style={{ color: '#1d4ed8', fontWeight: 'bold', backgroundColor: 'white', padding: '4px 10px', borderRadius: '6px' }}>放到右侧分屏 →</span>
+              <div style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: '50%', backgroundColor: tabDrag.dropSide === 'right' ? 'rgba(37,99,235,0.15)' : 'rgba(255,255,255,0.06)', border: tabDrag.dropSide === 'right' ? '2px dashed #2563eb' : 'none', zIndex: 200, pointerEvents: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <span style={{ color: 'var(--accent-text)', fontWeight: 'bold', backgroundColor: 'var(--bg-card)', padding: '4px 10px', borderRadius: '6px' }}>放到右侧分屏 →</span>
               </div>
             </>
           )}
@@ -3723,10 +3886,14 @@ function applySavedState(saved) {
         )}
       </main>
 
-      {/* 划词「标记」按钮 */}
+      {/* 划词浮条：复制 + 四色标记（不再带 🏷️ 文案） */}
       {markerPos && (
-        <div className="marker-btn" style={{ position: 'fixed', left: Math.max(72, Math.min(markerPos.x, window.innerWidth - 72)), top: markerPos.y, transform: 'translate(-50%, -100%)', display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '999px', padding: '4px 7px', boxShadow: '0 3px 10px rgba(0,0,0,0.16)', zIndex: 999 }}>
-          <span style={{ fontSize: '11px', color: '#6b7280', marginRight: '1px' }}>🏷️</span>
+        <div className="marker-btn" data-testid="marker-bar" style={{ position: 'fixed', left: Math.max(72, Math.min(markerPos.x, window.innerWidth - 72)), top: markerPos.y, transform: 'translate(-50%, -100%)', display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: '999px', padding: '4px 7px', boxShadow: '0 3px 10px rgba(0,0,0,0.16)', zIndex: 999 }}>
+          <button type="button" data-testid="marker-copy" title="复制选中文字" onClick={copySelection}
+            style={{ border: 'none', background: 'transparent', color: 'var(--text-soft)', fontSize: '12px', lineHeight: 1, padding: '2px 4px', borderRadius: '999px', cursor: 'pointer' }}
+            onMouseEnter={e => e.currentTarget.style.backgroundColor = 'var(--bg-muted)'}
+            onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>复制</button>
+          <span style={{ width: '1px', height: '14px', backgroundColor: 'var(--border)' }} />
           {Object.entries(HIGHLIGHT_COLORS).map(([key, c], i) => (
             <button key={key} data-testid={i === 0 ? 'marker-btn' : 'marker-' + key} title={'标' + c.label} aria-label={'标' + c.label} onClick={() => markText(key)}
               style={{ width: '18px', height: '18px', borderRadius: '50%', border: '2px solid ' + c.border, backgroundColor: c.bg, cursor: 'pointer', padding: 0 }} />
@@ -3739,53 +3906,53 @@ function applySavedState(saved) {
         <div data-testid="term-tip" onMouseDown={e => e.stopPropagation()}
           style={{
             position: 'fixed', left: termTip.x, top: termTip.y, width: '320px',
-            backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '10px',
+            backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: '10px',
             boxShadow: '0 10px 30px rgba(0,0,0,0.16)', padding: '10px 12px', zIndex: 3200,
           }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '6px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 600, color: '#6d28d9', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--purple-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {termTip.term}
             </span>
             <button data-testid="term-tip-close" title="关闭" onClick={() => setTermTip(null)}
-              style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#9ca3af', fontSize: '14px', lineHeight: 1, padding: 0 }}>×</button>
+              style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--text-muted)', fontSize: '14px', lineHeight: 1, padding: 0 }}>×</button>
           </div>
           <div data-testid="term-tip-body"
-            style={{ fontSize: '12.5px', lineHeight: 1.7, color: termTip.error ? '#dc2626' : '#374151', whiteSpace: 'pre-wrap', maxHeight: '220px', overflowY: 'auto' }}>
+            style={{ fontSize: '12.5px', lineHeight: 1.7, color: termTip.error ? 'var(--danger-text)' : 'var(--text-body)', whiteSpace: 'pre-wrap', maxHeight: '220px', overflowY: 'auto' }}>
             {termTip.loading && !termTip.content ? '正在解释…' : (termTip.error || termTip.content)}
           </div>
           {/* 右下角的小箭头：把解释里的词直接变成一次跳转或一个新节点 */}
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '4px' }}>
             <button data-testid="term-tip-more" title="更多操作" aria-expanded={termTip.menu ? 'true' : 'false'}
               onClick={() => setTermTip(t => (t ? { ...t, menu: !t.menu } : t))}
-              onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f3f4f6'}
+              onMouseEnter={e => e.currentTarget.style.backgroundColor = 'var(--bg-muted)'}
               onMouseLeave={e => { if (!termTip.menu) e.currentTarget.style.backgroundColor = 'transparent' }}
               style={{
-                border: 'none', background: termTip.menu ? '#f3f4f6' : 'transparent', cursor: 'pointer',
-                color: termTip.menu ? '#4b5563' : '#9ca3af', width: '26px', height: '22px',
+                border: 'none', background: termTip.menu ? 'var(--bg-muted)' : 'transparent', cursor: 'pointer',
+                color: termTip.menu ? 'var(--text-soft)' : 'var(--text-muted)', width: '26px', height: '22px',
                 borderRadius: '6px', padding: 0, fontSize: '10px', lineHeight: 1,
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
               }}>▼</button>
             {termTip.menu && (() => {
               const target = findTermNode(termTip.term, termTip.parentTabId)
-              const itemStyle = { padding: '7px 10px', fontSize: '13px', color: '#374151', cursor: 'pointer', borderRadius: '4px', whiteSpace: 'nowrap' }
+              const itemStyle = { padding: '7px 10px', fontSize: '13px', color: 'var(--text-body)', cursor: 'pointer', borderRadius: '4px', whiteSpace: 'nowrap' }
               return (
                 <div data-testid="term-tip-actions"
                   style={{
                     position: 'absolute', right: '12px', top: 'calc(100% + 4px)', minWidth: '148px',
-                    backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '8px',
+                    backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: '8px',
                     boxShadow: '0 8px 22px rgba(0,0,0,0.14)', padding: '4px', zIndex: 3201,
                   }}>
                   {target && (
                     <div data-testid="term-tip-jump" title={'跳到「' + plainName(target.name) + '」'}
                       onClick={() => { const id = target.id; setTermTip(null); openInPane(id) }}
                       style={itemStyle}
-                      onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f3f4f6'}
+                      onMouseEnter={e => e.currentTarget.style.backgroundColor = 'var(--bg-muted)'}
                       onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>跳到已有节点</div>
                   )}
                   <div data-testid="term-tip-add" title={'在「' + (findNodeName(outline, termTip.parentTabId) || '当前节点') + '」下新建'}
                     onClick={() => { const t = termTip; setTermTip(null); addChildToNode(t.parentTabId, plainName(t.term), true) }}
                     style={itemStyle}
-                    onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f3f4f6'}
+                    onMouseEnter={e => e.currentTarget.style.backgroundColor = 'var(--bg-muted)'}
                     onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>新建为子节点</div>
                 </div>
               )
@@ -3801,44 +3968,48 @@ function applySavedState(saved) {
             position: 'fixed',
             left: Math.max(8, Math.min(termMenu.x, window.innerWidth - 180)),
             top: Math.max(8, Math.min(termMenu.y, window.innerHeight - 96)),
-            backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '8px',
+            backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: '8px',
             boxShadow: '0 6px 16px rgba(0,0,0,0.14)', padding: '4px', zIndex: 3000, minWidth: '160px',
           }}>
-          <div style={{ padding: '4px 10px 6px', fontSize: '11px', color: '#9ca3af', borderBottom: '1px solid #f3f4f6', marginBottom: '4px', maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <div style={{ padding: '4px 10px 6px', fontSize: '11px', color: 'var(--text-muted)', borderBottom: '1px solid var(--bg-muted)', marginBottom: '4px', maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             「{termMenu.text}」
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '2px 10px 8px' }}>
-            <span style={{ fontSize: '11px', color: '#9ca3af' }}>颜色</span>
+            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>颜色</span>
             {Object.entries(HIGHLIGHT_COLORS).map(([key, c]) => (
               <span key={key} data-testid={'hl-color-' + key} title={'改为' + c.label + '色'}
                 onClick={() => { const m = termMenu; setTermMenu(null); setHighlights(prev => prev.map(h => (sameHighlight(h, m) ? { ...h, color: key } : h))) }}
                 style={{
                   width: '16px', height: '16px', borderRadius: '50%', cursor: 'pointer',
                   backgroundColor: c.bg, border: '2px solid ' + c.border,
-                  boxShadow: termMenu.color === key ? '0 0 0 2px #111827' : 'none',
+                  boxShadow: termMenu.color === key ? '0 0 0 2px var(--text-strong)' : 'none',
                 }} />
             ))}
           </div>
+          <div data-testid="hl-copy" onClick={() => { const m = termMenu; setTermMenu(null); copyTermText(m.text) }}
+            style={{ padding: '7px 10px', fontSize: '13px', color: 'var(--text-body)', cursor: 'pointer', borderRadius: '4px' }}
+            onMouseEnter={e => e.currentTarget.style.backgroundColor = 'var(--bg-muted)'}
+            onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>复制</div>
           <div data-testid="hl-add" onClick={() => { const m = termMenu; setTermMenu(null); addChildToNode(m.parentTabId, m.text) }}
-            style={{ padding: '7px 10px', fontSize: '13px', color: '#374151', cursor: 'pointer', borderRadius: '4px' }}
-            onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f3f4f6'}
+            style={{ padding: '7px 10px', fontSize: '13px', color: 'var(--text-body)', cursor: 'pointer', borderRadius: '4px' }}
+            onMouseEnter={e => e.currentTarget.style.backgroundColor = 'var(--bg-muted)'}
             onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>加入大纲</div>
           <div data-testid="hl-remove" onClick={() => { const m = termMenu; setTermMenu(null); setHighlights(prev => prev.filter(h => !sameHighlight(h, m))) }}
-            style={{ padding: '7px 10px', fontSize: '13px', color: '#dc2626', cursor: 'pointer', borderRadius: '4px' }}
-            onMouseEnter={e => e.currentTarget.style.backgroundColor = '#fef2f2'}
+            style={{ padding: '7px 10px', fontSize: '13px', color: 'var(--danger-text)', cursor: 'pointer', borderRadius: '4px' }}
+            onMouseEnter={e => e.currentTarget.style.backgroundColor = 'var(--danger-bg)'}
             onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>删除标记</div>
         </div>
       )}
 
       {/* 右键菜单 */}
       {contextMenu && (
-        <div ref={menuRef} style={{ position: 'fixed', left: contextMenu.x, top: contextMenu.y, backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '8px', boxShadow: '0 4px 12px rgba(0,0,0,0.15)', padding: '4px', zIndex: 2000, minWidth: '120px' }}>
-          <div data-testid="menu-rename" onClick={() => { startRename(contextMenu.nodeId, findNodeName(outline, contextMenu.nodeId)) }} style={{ padding: '8px 12px', fontSize: '13px', color: '#374151', cursor: 'pointer', borderRadius: '4px' }}
-            onMouseEnter={e => e.target.style.backgroundColor = '#f3f4f6'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>重命名</div>
-          <div data-testid="menu-new-branch" onClick={() => addEmptyBranch(contextMenu.nodeId)} style={{ padding: '8px 12px', fontSize: '13px', color: '#374151', cursor: 'pointer', borderRadius: '4px' }}
-            onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f3f4f6'} onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>新建空白分支</div>
-          <div data-testid="menu-delete" onClick={() => deleteNode(contextMenu.nodeId)} style={{ padding: '8px 12px', fontSize: '13px', color: '#dc2626', cursor: 'pointer', borderRadius: '4px' }}
-            onMouseEnter={e => e.target.style.backgroundColor = '#fef2f2'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>删除</div>
+        <div ref={menuRef} style={{ position: 'fixed', left: contextMenu.x, top: contextMenu.y, backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: '8px', boxShadow: '0 4px 12px rgba(0,0,0,0.15)', padding: '4px', zIndex: 2000, minWidth: '120px' }}>
+          <div data-testid="menu-rename" onClick={() => { startRename(contextMenu.nodeId, findNodeName(outline, contextMenu.nodeId)) }} style={{ padding: '8px 12px', fontSize: '13px', color: 'var(--text-body)', cursor: 'pointer', borderRadius: '4px' }}
+            onMouseEnter={e => e.target.style.backgroundColor = 'var(--bg-muted)'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>重命名</div>
+          <div data-testid="menu-new-branch" onClick={() => addEmptyBranch(contextMenu.nodeId)} style={{ padding: '8px 12px', fontSize: '13px', color: 'var(--text-body)', cursor: 'pointer', borderRadius: '4px' }}
+            onMouseEnter={e => e.currentTarget.style.backgroundColor = 'var(--bg-muted)'} onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>新建空白分支</div>
+          <div data-testid="menu-delete" onClick={() => deleteNode(contextMenu.nodeId)} style={{ padding: '8px 12px', fontSize: '13px', color: 'var(--danger-text)', cursor: 'pointer', borderRadius: '4px' }}
+            onMouseEnter={e => e.target.style.backgroundColor = 'var(--danger-bg)'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>删除</div>
         </div>
       )}
 
@@ -3854,14 +4025,14 @@ function applySavedState(saved) {
 
       {showSettings && (
         <div data-testid="settings-modal" onClick={() => (apiKey || llmConfig.provider === 'ollama') && setShowSettings(false)} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 5000 }}>
-          <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', borderRadius: '14px', padding: '26px', width: '440px', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
-            <h3 style={{ fontSize: '18px', fontWeight: 'bold', color: '#1f2937', marginBottom: '6px' }}>🔑 配置模型 API</h3>
-            <p style={{ fontSize: '12px', color: '#6b7280', marginBottom: '16px', lineHeight: '1.7' }}>
+          <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'var(--bg-card)', borderRadius: '14px', padding: '26px', width: '440px', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
+            <h3 style={{ fontSize: '18px', fontWeight: 'bold', color: 'var(--text-strong)', marginBottom: '6px' }}>🔑 配置模型 API</h3>
+            <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '16px', lineHeight: '1.7' }}>
               支持所有 <b>OpenAI 兼容</b>接口：选一个预设，或自己填地址和模型名。Key 只保存在<b>你自己的浏览器</b>里，不会分享给他人。
             </p>
 
             <div style={{ marginBottom: '10px' }}>
-              <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>服务商</div>
+              <div style={{ fontSize: '12px', color: 'var(--text-body)', marginBottom: '6px', fontWeight: '500' }}>服务商</div>
               <select data-testid="provider-select" value={configInput.provider}
                 onChange={e => {
                   const id = e.target.value
@@ -3870,27 +4041,27 @@ function applySavedState(saved) {
                   setConfigError('')
                   setTestStatus(null)
                 }}
-                style={{ width: '100%', border: '1px solid #d1d5db', borderRadius: '8px', padding: '9px 12px', fontSize: '13px', outline: 'none', boxSizing: 'border-box', backgroundColor: 'white', color: '#1f2937' }}>
+                style={{ width: '100%', border: '1px solid var(--border-strong)', borderRadius: '8px', padding: '9px 12px', fontSize: '13px', outline: 'none', boxSizing: 'border-box', backgroundColor: 'var(--bg-card)', color: 'var(--text-strong)' }}>
                 {PROVIDERS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
               </select>
             </div>
 
             <div style={{ marginBottom: '10px' }}>
-              <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>接口地址</div>
+              <div style={{ fontSize: '12px', color: 'var(--text-body)', marginBottom: '6px', fontWeight: '500' }}>接口地址</div>
               <input data-testid="base-url-input" value={configInput.baseUrl}
                 onChange={e => { setConfigInput(prev => ({ ...prev, baseUrl: e.target.value })); setConfigError('') }}
                 placeholder="https://api.deepseek.com/v1"
-                style={{ width: '100%', border: '1px solid #d1d5db', borderRadius: '8px', padding: '9px 12px', fontSize: '13px', outline: 'none', boxSizing: 'border-box' }} />
-              <div style={{ fontSize: '10px', color: '#9ca3af', marginTop: '4px' }}>填到 /v1 即可，末尾的 /chat/completions 会自动补上。</div>
+                style={{ width: '100%', border: '1px solid var(--border-strong)', borderRadius: '8px', padding: '9px 12px', fontSize: '13px', outline: 'none', boxSizing: 'border-box' }} />
+              <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '4px' }}>填到 /v1 即可，末尾的 /chat/completions 会自动补上。</div>
             </div>
 
             <div style={{ marginBottom: '10px' }}>
-              <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>模型名</div>
+              <div style={{ fontSize: '12px', color: 'var(--text-body)', marginBottom: '6px', fontWeight: '500' }}>模型名</div>
               <input data-testid="model-input" value={configInput.model}
                 onChange={e => { setConfigInput(prev => ({ ...prev, model: e.target.value })); setConfigError('') }}
                 placeholder="deepseek-chat"
-                style={{ width: '100%', border: '1px solid #d1d5db', borderRadius: '8px', padding: '9px 12px', fontSize: '13px', outline: 'none', boxSizing: 'border-box' }} />
-              <div data-testid="vision-hint" style={{ fontSize: '10px', marginTop: '4px', color: modelSupportsVision(configInput.model) ? '#047857' : '#9ca3af' }}>
+                style={{ width: '100%', border: '1px solid var(--border-strong)', borderRadius: '8px', padding: '9px 12px', fontSize: '13px', outline: 'none', boxSizing: 'border-box' }} />
+              <div data-testid="vision-hint" style={{ fontSize: '10px', marginTop: '4px', color: modelSupportsVision(configInput.model) ? '#047857' : 'var(--text-muted)' }}>
                 {modelSupportsVision(configInput.model)
                   ? '这个模型能看图：图片会压缩后按原图发给它。'
                   : '这个模型只读文字：图片会先在本机识别文字再发。'}
@@ -3898,27 +4069,27 @@ function applySavedState(saved) {
             </div>
 
             <div style={{ marginBottom: '10px' }}>
-              <div style={{ fontSize: '12px', color: '#374151', marginBottom: '6px', fontWeight: '500' }}>
-                API Key<span style={{ color: '#9ca3af', fontWeight: 400 }}>（{providerPreset(configInput.provider)?.keyHint || '按服务商要求填写'}）</span>
+              <div style={{ fontSize: '12px', color: 'var(--text-body)', marginBottom: '6px', fontWeight: '500' }}>
+                API Key<span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>（{providerPreset(configInput.provider)?.keyHint || '按服务商要求填写'}）</span>
               </div>
               <input type="password" data-testid="key-input" value={keyInput} onChange={e => { setKeyInput(e.target.value); setTestStatus(null) }}
                 placeholder="sk-xxxxxxxxxxxxxxxx"
-                style={{ width: '100%', border: '1px solid #d1d5db', borderRadius: '8px', padding: '10px 12px', fontSize: '13px', outline: 'none', boxSizing: 'border-box' }} />
+                style={{ width: '100%', border: '1px solid var(--border-strong)', borderRadius: '8px', padding: '10px 12px', fontSize: '13px', outline: 'none', boxSizing: 'border-box' }} />
             </div>
 
-            <div style={{ fontSize: '11px', color: '#9ca3af', marginBottom: '14px', lineHeight: '1.6' }}>
+            <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '14px', lineHeight: '1.6' }}>
               DeepSeek 的 Key 在 platform.deepseek.com 创建；本地 Ollama 通常不需要 Key。切换服务商会使用该服务商的模型与计费。
             </div>
-            {configError && <div data-testid="config-error" style={{ padding: '8px 12px', backgroundColor: '#fef2f2', color: '#dc2626', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>{configError}</div>}
-            {testStatus === 'ok' && <div data-testid="key-test-result" style={{ padding: '8px 12px', backgroundColor: '#ecfdf5', color: '#059669', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>✅ 连接成功！API Key 有效</div>}
-            {testStatus === 'fail' && <div data-testid="key-test-result" style={{ padding: '8px 12px', backgroundColor: '#fef2f2', color: '#dc2626', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>❌ 连接失败{testError ? '：' + testError : ''}</div>}
-            {testStatus === 'testing' && <div data-testid="key-test-result" style={{ padding: '8px 12px', backgroundColor: '#eff6ff', color: '#1d4ed8', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>⏳ 正在测试连接...</div>}
+            {configError && <div data-testid="config-error" style={{ padding: '8px 12px', backgroundColor: 'var(--danger-bg)', color: 'var(--danger-text)', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>{configError}</div>}
+            {testStatus === 'ok' && <div data-testid="key-test-result" style={{ padding: '8px 12px', backgroundColor: 'var(--ok-bg)', color: 'var(--ok-text)', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>✅ 连接成功！API Key 有效</div>}
+            {testStatus === 'fail' && <div data-testid="key-test-result" style={{ padding: '8px 12px', backgroundColor: 'var(--danger-bg)', color: 'var(--danger-text)', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>❌ 连接失败{testError ? '：' + testError : ''}</div>}
+            {testStatus === 'testing' && <div data-testid="key-test-result" style={{ padding: '8px 12px', backgroundColor: 'var(--accent-bg)', color: 'var(--accent-text)', borderRadius: '8px', fontSize: '12px', marginBottom: '12px' }}>⏳ 正在测试连接...</div>}
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', alignItems: 'center' }}>
-              <span data-testid="clear-storage" onClick={clearLocalData} style={{ marginRight: 'auto', fontSize: '12px', color: '#9ca3af', cursor: 'pointer', textDecoration: 'underline' }}>
+              <span data-testid="clear-storage" onClick={clearLocalData} style={{ marginRight: 'auto', fontSize: '12px', color: 'var(--text-muted)', cursor: 'pointer', textDecoration: 'underline' }}>
                 清除本地存档
               </span>
               <button data-testid="test-key" onClick={testKey} disabled={testStatus === 'testing'}
-                style={{ padding: '9px 16px', borderRadius: '8px', border: '1px solid #d1d5db', backgroundColor: 'white', color: '#374151', fontSize: '13px', cursor: 'pointer' }}>测试连接</button>
+                style={{ padding: '9px 16px', borderRadius: '8px', border: '1px solid var(--border-strong)', backgroundColor: 'var(--bg-card)', color: 'var(--text-body)', fontSize: '13px', cursor: 'pointer' }}>测试连接</button>
               <button data-testid="save-key" onClick={saveKey}
                 style={{ padding: '9px 20px', borderRadius: '8px', border: 'none', backgroundColor: '#2563eb', color: 'white', fontSize: '13px', fontWeight: '500', cursor: 'pointer' }}>保存</button>
             </div>
@@ -3929,16 +4100,16 @@ function applySavedState(saved) {
       {/* 查重弹窗 */}
       {dupDialog && (
         <div data-testid="dup-dialog" onClick={() => setDupDialog(null)} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4000 }}>
-          <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', borderRadius: '12px', padding: '24px', width: '360px', boxShadow: '0 10px 30px rgba(0,0,0,0.2)' }}>
-            <h3 style={{ fontSize: '16px', fontWeight: 'bold', color: '#1f2937', marginBottom: '10px' }}>该节点已存在</h3>
-            <p style={{ fontSize: '14px', color: '#4b5563', marginBottom: '22px', lineHeight: '1.7' }}>
-              大纲中已存在「<strong style={{ color: '#1d4ed8' }}>{dupDialog.term}</strong>」节点，是否跳转到该节点？
+          <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'var(--bg-card)', borderRadius: '12px', padding: '24px', width: '360px', boxShadow: '0 10px 30px rgba(0,0,0,0.2)' }}>
+            <h3 style={{ fontSize: '16px', fontWeight: 'bold', color: 'var(--text-strong)', marginBottom: '10px' }}>该节点已存在</h3>
+            <p style={{ fontSize: '14px', color: 'var(--text-soft)', marginBottom: '22px', lineHeight: '1.7' }}>
+              大纲中已存在「<strong style={{ color: 'var(--accent-text)' }}>{dupDialog.term}</strong>」节点，是否跳转到该节点？
               <br />
-              <span style={{ fontSize: '12px', color: '#9ca3af' }}>选择“否”将在当前位置下新建为「<strong style={{ color: '#7c3aed' }}>{dupDialog.nextName}</strong>」。</span>
+              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>选择“否”将在当前位置下新建为「<strong style={{ color: 'var(--purple-text)' }}>{dupDialog.nextName}</strong>」。</span>
             </p>
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
               <button data-testid="dup-create" onClick={() => { actuallyAddChild(dupDialog.parentTabId, dupDialog.term, dupDialog.focus); setDupDialog(null) }}
-                style={{ padding: '8px 16px', borderRadius: '8px', border: '1px solid #d1d5db', backgroundColor: 'white', color: '#374151', fontSize: '13px', cursor: 'pointer' }}>
+                style={{ padding: '8px 16px', borderRadius: '8px', border: '1px solid var(--border-strong)', backgroundColor: 'var(--bg-card)', color: 'var(--text-body)', fontSize: '13px', cursor: 'pointer' }}>
                 否，新建为「{dupDialog.nextName}」
               </button>
               <button data-testid="dup-goto" onClick={() => { openInPane(dupDialog.existingNodeId); setDupDialog(null) }}
@@ -3951,17 +4122,17 @@ function applySavedState(saved) {
       {/* 知识图谱弹窗 */}
       {graph.open && (
         <div data-testid="graph-modal" onClick={() => setGraph(g => ({ ...g, open: false }))} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4500 }}>
-          <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'white', borderRadius: '14px', width: '900px', maxWidth: '94vw', maxHeight: '88vh', display: 'flex', flexDirection: 'column', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
-            <div style={{ padding: '14px 20px', borderBottom: '1px solid #e5e7eb', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <h3 style={{ fontSize: '16px', fontWeight: 'bold', color: '#1f2937' }}>
+          <div onClick={e => e.stopPropagation()} style={{ backgroundColor: 'var(--bg-card)', borderRadius: '14px', width: '900px', maxWidth: '94vw', maxHeight: '88vh', display: 'flex', flexDirection: 'column', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
+            <div style={{ padding: '14px 20px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ fontSize: '16px', fontWeight: 'bold', color: 'var(--text-strong)' }}>
                 🕸️ 知识图谱
                 {graph.scopeLabel && (
-                  <span data-testid="graph-scope" style={{ marginLeft: '10px', fontSize: '12px', fontWeight: 400, color: '#7c3aed' }}>
+                  <span data-testid="graph-scope" style={{ marginLeft: '10px', fontSize: '12px', fontWeight: 400, color: 'var(--purple-text)' }}>
                     范围：{graph.scopeLabel}
                   </span>
                 )}
                 {graph.tree && (
-                  <span style={{ marginLeft: '10px', fontSize: '12px', fontWeight: 400, color: '#9ca3af' }}>
+                  <span style={{ marginLeft: '10px', fontSize: '12px', fontWeight: 400, color: 'var(--text-muted)' }}>
                     {graph.count} 个节点 · {graph.levels} 层
                     {graph.floaters?.length ? ` · ${graph.floaters.length} 个未归类` : ''}
                   </span>
@@ -3971,34 +4142,34 @@ function applySavedState(saved) {
                 {graph.tree && (
                   <>
                     <button data-testid="graph-export" onClick={exportGraphSvg}
-                      style={{ border: '1px solid #e5e7eb', background: 'white', color: '#4b5563', fontSize: '12px', padding: '4px 10px', borderRadius: '6px', cursor: 'pointer' }}>
+                      style={{ border: '1px solid var(--border)', background: 'var(--bg-card)', color: 'var(--text-soft)', fontSize: '12px', padding: '4px 10px', borderRadius: '6px', cursor: 'pointer' }}>
                       导出 SVG
                     </button>
                     <button data-testid="graph-relayout" onClick={() => generateGraph(true)}
-                      style={{ border: '1px solid #e5e7eb', background: 'white', color: '#4b5563', fontSize: '12px', padding: '4px 10px', borderRadius: '6px', cursor: 'pointer' }}>
+                      style={{ border: '1px solid var(--border)', background: 'var(--bg-card)', color: 'var(--text-soft)', fontSize: '12px', padding: '4px 10px', borderRadius: '6px', cursor: 'pointer' }}>
                       重新生成
                     </button>
                   </>
                 )}
-                <span data-testid="graph-close" onClick={() => setGraph(g => ({ ...g, open: false }))} style={{ cursor: 'pointer', color: '#9ca3af', fontSize: '18px' }}>×</span>
+                <span data-testid="graph-close" onClick={() => setGraph(g => ({ ...g, open: false }))} style={{ cursor: 'pointer', color: 'var(--text-muted)', fontSize: '18px' }}>×</span>
               </div>
             </div>
             <div style={{ padding: '16px 20px 20px', overflowY: 'auto', flex: 1 }}>
               {graph.notice && !graph.loading && (
-                <div data-testid="graph-notice" style={{ marginBottom: '10px', padding: '8px 12px', borderRadius: '8px', background: '#f5f3ff', color: '#6d28d9', fontSize: '12px' }}>
+                <div data-testid="graph-notice" style={{ marginBottom: '10px', padding: '8px 12px', borderRadius: '8px', background: 'var(--purple-bg)', color: 'var(--purple-text)', fontSize: '12px' }}>
                   {graph.notice}
                 </div>
               )}
               {graph.loading && (
-                <div style={{ color: '#6b7280', fontSize: '13px', padding: '24px 0' }}>
+                <div style={{ color: 'var(--text-secondary)', fontSize: '13px', padding: '24px 0' }}>
                   ⏳ 正在梳理学科层级…{graph.received ? `已接收 ${graph.received} 字` : ''}
                 </div>
               )}
-              {graph.error && <div style={{ color: '#dc2626', fontSize: '13px' }}>❌ {graph.error}</div>}
+              {graph.error && <div style={{ color: 'var(--danger-text)', fontSize: '13px' }}>❌ {graph.error}</div>}
               {graph.tree && <KnowledgeGraph key={graphViewKey} tree={graph.tree} floaters={graph.floaters} relations={graph.relations} view={graph.view} onViewChange={commitGraphView} />}
               {!graph.loading && !graph.error && !graph.tree && graph.text && (
                 <div>
-                  <div data-testid="graph-fallback" style={{ padding: '10px 12px', backgroundColor: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', borderRadius: '8px', fontSize: '12px', marginBottom: '14px', lineHeight: 1.7 }}>
+                  <div data-testid="graph-fallback" style={{ padding: '10px 12px', backgroundColor: 'var(--warn-bg)', border: '1px solid var(--warn-border)', color: 'var(--warn-strong)', borderRadius: '8px', fontSize: '12px', marginBottom: '14px', lineHeight: 1.7 }}>
                     模型没有按「层级结构」返回，已降级为文本。重新生成一次通常就好了。
                   </div>
                   <MarkdownView text={graph.text} highlights={[]} onTermClick={() => {}} />
@@ -4011,7 +4182,7 @@ function applySavedState(saved) {
 
       {/* 拖拽提示条 */}
       {isDragging && (
-        <div style={{ position: 'fixed', top: 12, left: '50%', transform: 'translateX(-50%)', backgroundColor: '#1d4ed8', color: 'white', padding: '6px 14px', borderRadius: '9999px', fontSize: '12px', zIndex: 3000, pointerEvents: 'none' }}>
+        <div style={{ position: 'fixed', top: 12, left: '50%', transform: 'translateX(-50%)', backgroundColor: 'var(--accent-text)', color: 'white', padding: '6px 14px', borderRadius: '9999px', fontSize: '12px', zIndex: 3000, pointerEvents: 'none' }}>
           拖到目标位置松手 · 上/下=排序 · 中间=成为子节点
         </div>
       )}
@@ -4021,7 +4192,7 @@ function applySavedState(saved) {
         </div>
       )}
       {paneDrag?.active && (
-        <div style={{ position: 'fixed', top: 12, left: '50%', transform: 'translateX(-50%)', backgroundColor: '#059669', color: 'white', padding: '6px 14px', borderRadius: '9999px', fontSize: '12px', zIndex: 3000, pointerEvents: 'none' }}>
+        <div style={{ position: 'fixed', top: 12, left: '50%', transform: 'translateX(-50%)', backgroundColor: 'var(--ok-text)', color: 'white', padding: '6px 14px', borderRadius: '9999px', fontSize: '12px', zIndex: 3000, pointerEvents: 'none' }}>
           拖到另一个分屏上松手，交换位置
         </div>
       )}
@@ -4042,7 +4213,7 @@ async function compressImage(file) {
     canvas.height = height
     const ctx = canvas.getContext('2d')
     // 透明 PNG 转 JPEG 会变黑底，先铺一层白
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = 'var(--bg-card)'
     ctx.fillRect(0, 0, width, height)
     ctx.drawImage(bitmap, 0, 0, width, height)
 
@@ -4053,7 +4224,7 @@ async function compressImage(file) {
     thumb.width = tw
     thumb.height = th
     const tctx = thumb.getContext('2d')
-    tctx.fillStyle = '#ffffff'
+    tctx.fillStyle = 'var(--bg-card)'
     tctx.fillRect(0, 0, tw, th)
     tctx.drawImage(canvas, 0, 0, tw, th)
 
@@ -4138,9 +4309,9 @@ function AttachmentBar({ attach, onRemove }) {
       style={{
         display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px',
         padding: '5px 9px', borderRadius: '6px', fontSize: '11px', lineHeight: 1.6,
-        backgroundColor: attach.status === 'error' ? '#fef2f2' : attach.status === 'parsing' ? '#f9fafb' : '#f0f9ff',
-        border: `1px solid ${attach.status === 'error' ? '#fecaca' : attach.status === 'parsing' ? '#e5e7eb' : '#bae6fd'}`,
-        color: attach.status === 'error' ? '#b91c1c' : attach.status === 'parsing' ? '#6b7280' : '#0369a1',
+        backgroundColor: attach.status === 'error' ? 'var(--danger-bg)' : attach.status === 'parsing' ? 'var(--bg-app)' : '#f0f9ff',
+        border: `1px solid ${attach.status === 'error' ? 'var(--danger-border)' : attach.status === 'parsing' ? 'var(--border)' : '#bae6fd'}`,
+        color: attach.status === 'error' ? '#b91c1c' : attach.status === 'parsing' ? 'var(--text-secondary)' : '#0369a1',
       }}>
       <span style={{ flexShrink: 0 }}>📎</span>
       <span data-testid="attachment-name" style={{ fontWeight: 600, maxWidth: '40%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{attach.name}</span>
@@ -4179,31 +4350,31 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions, model = ''
   }
 
   return (
-    <div data-testid="welcome" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', backgroundColor: '#f9fafb' }}>
+    <div data-testid="welcome" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', backgroundColor: 'var(--bg-app)' }}>
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '32px 24px 8px' }}>
-        <div style={{ fontSize: '12px', color: '#9ca3af', letterSpacing: '0.18em', marginBottom: '12px' }}>非线性学习</div>
-        <h1 style={{ fontSize: '28px', fontWeight: 700, color: '#111827', margin: '0 0 10px', letterSpacing: '-0.01em' }}>今天想搞懂什么？</h1>
-        <p style={{ fontSize: '13px', color: '#6b7280', margin: '0 0 26px', lineHeight: 1.7, textAlign: 'center' }}>
+        <div style={{ fontSize: '12px', color: 'var(--text-muted)', letterSpacing: '0.18em', marginBottom: '12px' }}>非线性学习</div>
+        <h1 style={{ fontSize: '28px', fontWeight: 700, color: 'var(--text-strong)', margin: '0 0 10px', letterSpacing: '-0.01em' }}>今天想搞懂什么？</h1>
+        <p style={{ fontSize: '13px', color: 'var(--text-secondary)', margin: '0 0 26px', lineHeight: 1.7, textAlign: 'center' }}>
           直接开聊，不用先建节点；这段对话会自动成为左侧大纲里的一个新节点。
         </p>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', justifyContent: 'center', maxWidth: '760px' }}>
           {suggestions.map(text => (
             <button key={text} data-testid="welcome-suggestion" onClick={() => { onChange(text); inputRef.current?.focus() }}
               style={{
-                padding: '8px 14px', borderRadius: '999px', border: '1px solid #e5e7eb', backgroundColor: 'white',
-                color: '#374151', fontSize: '13px', cursor: 'pointer', maxWidth: '360px',
+                padding: '8px 14px', borderRadius: '999px', border: '1px solid var(--border)', backgroundColor: 'var(--bg-card)',
+                color: 'var(--text-body)', fontSize: '13px', cursor: 'pointer', maxWidth: '360px',
                 overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
               }}
               onMouseEnter={e => e.currentTarget.style.borderColor = '#bfdbfe'}
-              onMouseLeave={e => e.currentTarget.style.borderColor = '#e5e7eb'}>{text}</button>
+              onMouseLeave={e => e.currentTarget.style.borderColor = 'var(--border)'}>{text}</button>
           ))}
         </div>
       </div>
 
       <div style={{ padding: '0 24px 22px', display: 'flex', justifyContent: 'center', flexShrink: 0 }}>
         <div style={{
-          width: '100%', maxWidth: '760px', border: '1px solid #e5e7eb', borderRadius: '18px',
-          backgroundColor: 'white', boxShadow: '0 10px 28px rgba(15,23,42,0.07)', padding: '10px 14px 12px'
+          width: '100%', maxWidth: '760px', border: '1px solid var(--border)', borderRadius: '18px',
+          backgroundColor: 'var(--bg-card)', boxShadow: '0 10px 28px rgba(15,23,42,0.07)', padding: '10px 14px 12px'
         }}>
           <input ref={fileRef} type="file" data-testid="file-input" onChange={pickFile} style={{ display: 'none' }} accept={ACCEPT_FILES} />
           <input ref={docRef} type="file" data-testid="doc-file-input" accept={ACCEPT_DOC}
@@ -4215,9 +4386,9 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions, model = ''
               title="添加文件（txt / md / pdf / docx / 图片）"
               style={{
                 flexShrink: 0, width: '24px', height: '24px', lineHeight: 1, borderRadius: '999px', padding: 0,
-                border: '1px solid #e5e7eb',
-                backgroundColor: attach?.status === 'parsing' ? '#f3f4f6' : 'white',
-                color: attach?.status === 'parsing' ? '#9ca3af' : '#4b5563',
+                border: '1px solid var(--border)',
+                backgroundColor: attach?.status === 'parsing' ? 'var(--bg-muted)' : 'var(--bg-card)',
+                color: attach?.status === 'parsing' ? 'var(--text-muted)' : 'var(--text-soft)',
                 cursor: attach?.status === 'parsing' ? 'default' : 'pointer', fontSize: '13px',
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
               }}>📎</button>
@@ -4226,11 +4397,11 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions, model = ''
               title="打开文档阅读（txt / md / docx / pdf / html，不发给模型）"
               style={{
                 flexShrink: 0, width: '24px', height: '24px', lineHeight: 1, borderRadius: '999px', padding: 0,
-                border: '1px solid #fde68a', backgroundColor: docBusy ? '#fef3c7' : '#fffbeb',
-                color: '#b45309', cursor: docBusy ? 'default' : 'pointer', fontSize: '13px',
+                border: '1px solid var(--warn-border)', backgroundColor: docBusy ? '#fef3c7' : 'var(--warn-bg)',
+                color: 'var(--warn-text)', cursor: docBusy ? 'default' : 'pointer', fontSize: '13px',
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
               }}>📄</button>
-            <span style={{ fontSize: '11px', color: docError ? '#dc2626' : '#9ca3af', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <span style={{ fontSize: '11px', color: docError ? 'var(--danger-text)' : 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {docBusy ? `正在读取 ${docBusy}…` : docError ? docError : ready ? '不写字也能直接发，问题会自动补上' : attach?.status === 'parsing' ? '正在解析…' : ''}
             </span>
           </div>
@@ -4241,14 +4412,14 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions, model = ''
             placeholder={hasKey ? '输入你的问题，Enter 发送…' : '先配置模型 API Key，再开始对话'}
             style={{
               width: '100%', boxSizing: 'border-box', border: 'none', outline: 'none', resize: 'none',
-              backgroundColor: 'transparent', color: '#1f2937', fontSize: '14px', lineHeight: 1.7, maxHeight: '180px'
+              backgroundColor: 'transparent', color: 'var(--text-strong)', fontSize: '14px', lineHeight: 1.7, maxHeight: '180px'
             }} />
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px' }}>
-            <span style={{ fontSize: '11px', color: '#9ca3af' }}>Enter 发送 · Shift + Enter 换行</span>
+            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Enter 发送 · Shift + Enter 换行</span>
             <button data-testid="welcome-send" onClick={submit} disabled={!canSend} title="开始对话"
               style={{
                 width: '32px', height: '32px', borderRadius: '50%', border: 'none', lineHeight: 1,
-                backgroundColor: canSend ? '#2563eb' : '#e5e7eb', color: 'white', fontSize: '15px',
+                backgroundColor: canSend ? '#2563eb' : 'var(--border)', color: 'white', fontSize: '15px',
                 cursor: canSend ? 'pointer' : 'default', transition: 'background-color 0.15s'
               }}>↑</button>
           </div>
@@ -4261,7 +4432,7 @@ function WelcomePanel({ value, onChange, onSend, hasKey, suggestions, model = ''
 /* ============================================================
    Pane 组件（每个对话流）
    ============================================================ */
-function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onTermContextMenu, onTermDoubleClick, onSend, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, focusKeyword = '', prompts = [], onOpenPrompts, branchPlan = null, inputHeight = 0, onInputHeightChange, model = '', historyMemo = '', doc = null, onDocImport, onDocToggle, onDocRemove, docBusy = '', docError = '' }) {
+function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messages, nodeName, highlights, onTermClick, onTermContextMenu, onTermDoubleClick, onSend, onDeleteMessage, isPaneDragging, isPaneDropTarget, onPaneDragStart, hasKey, focusMsgId, focusKeyword = '', prompts = [], onOpenPrompts, branchPlan = null, inputHeight = 0, onInputHeightChange, model = '', historyMemo = '', doc = null, onDocImport, onDocToggle, onDocRemove, docBusy = '', docError = '' }) {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   // 待发送的附件：与欢迎页共用同一套解析逻辑；图片是否直发取决于当前模型能不能看图
@@ -4366,8 +4537,8 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
 
   return (
     <div data-testid="pane" data-pane-id={pane.id} onMouseDown={onFocus} style={{
-      ...paneStyle, display: 'flex', flexDirection: 'column', borderLeft: '1px solid #e5e7eb',
-      backgroundColor: isActive ? 'white' : '#fafafa', overflow: 'hidden', position: 'relative',
+      ...paneStyle, display: 'flex', flexDirection: 'column', borderLeft: '1px solid var(--border)',
+      backgroundColor: isActive ? 'var(--bg-card)' : 'var(--bg-subtle)', overflow: 'hidden', position: 'relative',
       opacity: isPaneDragging ? 0.5 : 1,
       outline: isPaneDropTarget ? '3px dashed #2563eb' : 'none',
       outlineOffset: '-3px'
@@ -4375,14 +4546,14 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
       {/* 标题栏（分屏拖拽把手） */}
       <div data-testid="pane-handle" onMouseDown={(e) => onPaneDragStart(e, pane.id)}
         style={{
-          padding: '8px 16px', borderBottom: '1px solid #e5e7eb', display: 'flex', alignItems: 'center',
-          justifyContent: 'space-between', backgroundColor: '#f9fafb', flexShrink: 0,
+          padding: '8px 16px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center',
+          justifyContent: 'space-between', backgroundColor: 'var(--bg-app)', flexShrink: 0,
           cursor: isPaneDragging ? 'grabbing' : 'grab', userSelect: 'none'
         }}>
-        <span data-testid="pane-title" style={{ fontSize: '13px', fontWeight: '600', color: isActive ? '#1d4ed8' : '#374151' }}>
+        <span data-testid="pane-title" style={{ fontSize: '13px', fontWeight: '600', color: isActive ? 'var(--accent-text)' : 'var(--text-body)' }}>
           {`⠿ 📂 ${nodeName || '未选择节点'}`}
         </span>
-        {canClose && <span className="pane-close" data-testid="pane-close" onClick={onClose} style={{ cursor: 'pointer', color: '#9ca3af', fontSize: '16px', padding: '0 4px' }} title="关闭分屏">×</span>}
+        {canClose && <span className="pane-close" data-testid="pane-close" onClick={onClose} style={{ cursor: 'pointer', color: 'var(--text-muted)', fontSize: '16px', padding: '0 4px' }} title="关闭分屏">×</span>}
       </div>
 
       {/* 消息区 */}
@@ -4393,22 +4564,22 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
             title={doc.open ? '点击收起文档' : '点击在对话里展开阅读'}
             style={{
               display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px',
-              padding: '10px 12px', borderRadius: '10px', backgroundColor: '#fffbeb',
-              border: '1px solid #fde68a', cursor: 'pointer',
+              padding: '10px 12px', borderRadius: '10px', backgroundColor: 'var(--warn-bg)',
+              border: '1px solid var(--warn-border)', cursor: 'pointer',
             }}>
             <span style={{ fontSize: '16px', flexShrink: 0 }}>📄</span>
             <div style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ fontSize: '13px', fontWeight: 600, color: '#92400e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--warn-strong)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {doc.name}
               </div>
-              <div style={{ fontSize: '11px', color: '#b45309' }}>
+              <div style={{ fontSize: '11px', color: 'var(--warn-text)' }}>
                 {doc.lost ? `正文未保存 · 原 ${doc.chars.toLocaleString()} 字，请重新导入` : `${doc.chars.toLocaleString()} 字${doc.pages ? ` · ${doc.pages} 页` : ''}${doc.truncated ? ' · 超出部分未载入' : ''} · 学习材料，不会发给模型`}
               </div>
             </div>
-            <span style={{ fontSize: '12px', color: '#92400e', flexShrink: 0 }}>{doc.open ? '收起' : '阅读'}</span>
+            <span style={{ fontSize: '12px', color: 'var(--warn-strong)', flexShrink: 0 }}>{doc.open ? '收起' : '阅读'}</span>
             <span data-testid="doc-remove" title="移除这份文档"
               onClick={e => { e.stopPropagation(); onDocRemove && onDocRemove(pane.tabId) }}
-              style={{ flexShrink: 0, color: '#b45309', padding: '0 4px', fontSize: '14px' }}>×</span>
+              style={{ flexShrink: 0, color: 'var(--warn-text)', padding: '0 4px', fontSize: '14px' }}>×</span>
           </div>
         )}
         {doc && doc.open && !doc.lost && (
@@ -4416,7 +4587,7 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
             className="doc-reader"
             style={{
               marginBottom: '18px', padding: '22px 26px', borderRadius: '10px',
-              backgroundColor: 'white', border: '1px solid #e5e7eb',
+              backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)',
               maxHeight: 'min(62vh, 720px)', overflowY: 'auto',
             }}>
             <MarkdownView text={doc.text}
@@ -4425,34 +4596,43 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
           </div>
         )}
         {!pane.tabId ? (
-          <div style={{ textAlign: 'center', color: '#9ca3af', fontSize: '14px', marginTop: '60px' }}>从左侧大纲选择节点</div>
+          <div style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: '14px', marginTop: '60px' }}>从左侧大纲选择节点</div>
         ) : messages.length === 0 ? (
           doc ? null : (
-            <div style={{ textAlign: 'center', color: '#9ca3af', fontSize: '13px', marginTop: '40px' }}>还没有对话，在下方提问开始学习 🎓</div>
+            <div style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: '13px', marginTop: '40px' }}>还没有对话，在下方提问开始学习 🎓</div>
           )
         ) : (
           messages.map((msg, i) => {
             const mid = msg.id || ('i' + i)
             const marks = (highlights || []).filter(h => !h.msgId || (h.msgId === mid && (!h.nodeId || h.nodeId === pane.tabId)))
+            // 单条消息的删除：鼠标移到这一行才出现；生成中不显示，避免打断流式输出
+            const actions = msg.loading ? null : (
+              <div className="msg-actions" data-testid="msg-actions" style={{ display: 'flex', marginTop: '3px' }}>
+                <button type="button" className="msg-action" data-testid="msg-delete" data-danger="1"
+                  title="删除这条消息"
+                  onClick={() => onDeleteMessage && onDeleteMessage(i)}>删除</button>
+              </div>
+            )
             return (
-            <div key={i} data-testid={msg.role === 'user' ? 'msg-user' : 'msg-ai'} data-msg-id={mid} data-node-id={pane.tabId}
-              data-focus={focusMsgId && focusMsgId === mid ? 'true' : undefined}
+            <div key={i} className="msg-row" data-testid="msg-row" data-role={msg.role}
               style={{
-                display: 'flex', justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start', marginBottom: '14px',
+                display: 'flex', flexDirection: 'column',
+                alignItems: msg.role === 'user' ? 'flex-end' : 'flex-start', marginBottom: '14px',
                 borderRadius: '12px', transition: 'box-shadow 0.2s',
                 boxShadow: focusMsgId === mid ? '0 0 0 3px #fbbf24' : 'none',
               }}>
-              <div style={{
-                backgroundColor: msg.role === 'user' ? '#2563eb' : (msg.error ? '#fef2f2' : 'white'),
-                color: msg.role === 'user' ? 'white' : (msg.error ? '#dc2626' : '#1f2937'),
-                border: msg.role === 'ai' && !msg.error ? '1px solid #e5e7eb' : 'none',
+              <div data-testid={msg.role === 'user' ? 'msg-user' : 'msg-ai'} data-msg-id={mid} data-node-id={pane.tabId}
+                data-focus={focusMsgId && focusMsgId === mid ? 'true' : undefined} style={{
+                backgroundColor: msg.role === 'user' ? '#2563eb' : (msg.error ? 'var(--danger-bg)' : 'var(--bg-card)'),
+                color: msg.role === 'user' ? 'white' : (msg.error ? 'var(--danger-text)' : 'var(--text-strong)'),
+                border: msg.role === 'ai' && !msg.error ? '1px solid var(--border)' : 'none',
                 borderRadius: msg.role === 'user' ? '16px 16px 4px 16px' : '16px 16px 16px 4px',
                 padding: msg.role === 'user' ? '8px 14px' : '12px 16px',
                 maxWidth: msg.role === 'user' ? '80%' : '100%',
                 fontSize: '13px', lineHeight: '1.6'
               }}>
                 {msg.loading ? (
-                  <span style={{ color: '#6b7280' }}>⏳ AI 正在思考...</span>
+                  <span style={{ color: 'var(--text-secondary)' }}>⏳ AI 正在思考...</span>
                 ) : msg.role === 'ai' ? (
                   <MarkdownView text={msg.text} highlights={marks} onTermClick={onTermClick} onTermContextMenu={onTermContextMenu} onTermDoubleClick={onTermDoubleClick} />
                 ) : (
@@ -4481,6 +4661,7 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
                   </>
                 )}
               </div>
+              {actions}
             </div>
             )
           })
@@ -4489,7 +4670,7 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
 
       {/* 输入框 */}
       {pane.tabId && (
-        <div style={{ borderTop: '1px solid #e5e7eb', padding: '12px', backgroundColor: 'white', flexShrink: 0, position: 'relative' }}>
+        <div style={{ borderTop: '1px solid var(--border)', padding: '12px', backgroundColor: 'var(--bg-card)', flexShrink: 0, position: 'relative' }}>
           {/* 拖上边缘改高度 */}
           <div data-testid="input-resize" title="拖动调整输入框高度" onPointerDown={startInputResize}
             style={{
@@ -4505,8 +4686,8 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
               title="提问时会把这些上级节点的内容一并交给模型，长对话已经压成要点"
               style={{
                 display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginBottom: '8px',
-                padding: '4px 9px', borderRadius: '6px', backgroundColor: '#f5f3ff',
-                border: '1px solid #ede9fe', color: '#6d28d9', fontSize: '11px', lineHeight: 1.6
+                padding: '4px 9px', borderRadius: '6px', backgroundColor: 'var(--purple-bg)',
+                border: '1px solid var(--purple-border)', color: 'var(--purple-text)', fontSize: '11px', lineHeight: 1.6
               }}>
               {branchPlan && branchPlan.items.length > 0 && (
                 <>
@@ -4531,9 +4712,9 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
               title="添加文件（txt / md / pdf / docx / 图片）"
               style={{
                 flexShrink: 0, width: '24px', height: '24px', lineHeight: 1, borderRadius: '999px', padding: 0,
-                border: '1px solid #e5e7eb',
-                backgroundColor: (sending || attach?.status === 'parsing') ? '#f3f4f6' : 'white',
-                color: (sending || attach?.status === 'parsing') ? '#9ca3af' : '#4b5563',
+                border: '1px solid var(--border)',
+                backgroundColor: (sending || attach?.status === 'parsing') ? 'var(--bg-muted)' : 'var(--bg-card)',
+                color: (sending || attach?.status === 'parsing') ? 'var(--text-muted)' : 'var(--text-soft)',
                 cursor: (sending || attach?.status === 'parsing') ? 'default' : 'pointer', fontSize: '13px',
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
               }}>📎</button>
@@ -4542,14 +4723,14 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
               title="打开文档阅读（txt / md / docx / pdf / html，不发给模型）"
               style={{
                 flexShrink: 0, width: '24px', height: '24px', lineHeight: 1, borderRadius: '999px', padding: 0,
-                border: '1px solid #fde68a',
-                backgroundColor: docBusy ? '#fef3c7' : '#fffbeb',
-                color: '#b45309',
+                border: '1px solid var(--warn-border)',
+                backgroundColor: docBusy ? '#fef3c7' : 'var(--warn-bg)',
+                color: 'var(--warn-text)',
                 cursor: (sending || docBusy) ? 'default' : 'pointer', fontSize: '13px',
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
               }}>📄</button>
             {(docBusy || docError) && (
-              <span data-testid="doc-hint" style={{ fontSize: '11px', color: docError ? '#dc2626' : '#b45309', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              <span data-testid="doc-hint" style={{ fontSize: '11px', color: docError ? 'var(--danger-text)' : 'var(--warn-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 {docBusy ? `正在读取 ${docBusy}…` : docError}
               </span>
             )}
@@ -4558,18 +4739,18 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
                 onClick={() => handlePrompt(p)} disabled={sending}
                 title={`发送：${renderPrompt(p.template, nodeName) || p.template}`}
                 style={{
-                  flexShrink: 0, border: '1px solid #e5e7eb', borderRadius: '999px', padding: '4px 10px',
+                  flexShrink: 0, border: '1px solid var(--border)', borderRadius: '999px', padding: '4px 10px',
                   fontSize: '12px', whiteSpace: 'nowrap', lineHeight: 1.5,
-                  backgroundColor: sending ? '#f3f4f6' : '#f9fafb',
-                  color: sending ? '#9ca3af' : '#374151',
+                  backgroundColor: sending ? 'var(--bg-muted)' : 'var(--bg-app)',
+                  color: sending ? 'var(--text-muted)' : 'var(--text-body)',
                   cursor: sending ? 'default' : 'pointer'
                 }}>{p.title}</button>
             ))}
             <button type="button" data-testid="prompt-manage" onClick={onOpenPrompts} title="编辑提示词库"
               style={{
                 flexShrink: 0, width: '24px', height: '24px', lineHeight: 1,
-                border: '1px dashed #d1d5db', borderRadius: '999px', backgroundColor: 'white',
-                color: '#6b7280', fontSize: '14px', cursor: 'pointer'
+                border: '1px dashed var(--border-strong)', borderRadius: '999px', backgroundColor: 'var(--bg-card)',
+                color: 'var(--text-secondary)', fontSize: '14px', cursor: 'pointer'
               }}>＋</button>
           </div>
           <AttachmentBar attach={attach} onRemove={() => setAttach(null)} />
@@ -4580,13 +4761,13 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
               disabled={sending}
               placeholder={hasKey ? `在"${nodeName}"中提问... ↩` : '请先配置 API Key'}
               style={{
-                flex: 1, minWidth: 0, border: '1px solid #d1d5db', borderRadius: '8px', padding: '8px 12px',
+                flex: 1, minWidth: 0, border: '1px solid var(--border-strong)', borderRadius: '8px', padding: '8px 12px',
                 fontSize: '13px', lineHeight: 1.6, outline: 'none', resize: 'none', fontFamily: 'inherit',
                 minHeight: INPUT_MIN_H, overflowY: 'hidden',
-                backgroundColor: sending ? '#f3f4f6' : 'white', color: '#1f2937'
+                backgroundColor: sending ? 'var(--bg-muted)' : 'var(--bg-card)', color: 'var(--text-strong)'
               }} />
             <button data-testid="send" onClick={handleSend} disabled={sending} style={{
-              backgroundColor: sending ? '#9ca3af' : '#2563eb', color: 'white',
+              backgroundColor: sending ? 'var(--text-muted)' : '#2563eb', color: 'white',
               padding: '8px 14px', borderRadius: '8px', fontSize: '13px', fontWeight: '500',
               border: 'none', cursor: sending ? 'not-allowed' : 'pointer'
             }}>
@@ -4664,53 +4845,53 @@ function PromptLibrary({ prompts, onChange, onClose, nodeName }) {
   return (
     <div data-testid="prompt-modal" onClick={onClose} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 5000 }}>
       <div onClick={e => e.stopPropagation()} style={{
-        backgroundColor: 'white', borderRadius: '14px', padding: '22px', width: '580px', maxWidth: '92vw',
+        backgroundColor: 'var(--bg-card)', borderRadius: '14px', padding: '22px', width: '580px', maxWidth: '92vw',
         maxHeight: '84vh', display: 'flex', flexDirection: 'column', boxShadow: '0 20px 40px rgba(0,0,0,0.25)'
       }}>
-        <h3 style={{ fontSize: '18px', fontWeight: 'bold', color: '#1f2937', margin: '0 0 6px' }}>提示词库</h3>
-        <p style={{ fontSize: '12px', color: '#6b7280', margin: '0 0 14px', lineHeight: 1.7 }}>
+        <h3 style={{ fontSize: '18px', fontWeight: 'bold', color: 'var(--text-strong)', margin: '0 0 6px' }}>提示词库</h3>
+        <p style={{ fontSize: '12px', color: 'var(--text-secondary)', margin: '0 0 14px', lineHeight: 1.7 }}>
           改动即时保存。点「插入节点名」把占位积木放进模板，发送时自动换成当前节点名；这一份库在所有窗口和分屏共用。
         </p>
 
         <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '10px', paddingRight: '2px' }}>
           {prompts.length === 0 && (
-            <div style={{ fontSize: '12px', color: '#9ca3af', padding: '18px 0', textAlign: 'center' }}>还没有提示词，点下面的「新增一条」开始编。</div>
+            <div style={{ fontSize: '12px', color: 'var(--text-muted)', padding: '18px 0', textAlign: 'center' }}>还没有提示词，点下面的「新增一条」开始编。</div>
           )}
           {prompts.map((p, idx) => (
             <div key={p.id} data-testid="prompt-item" data-prompt-id={p.id}
-              style={{ border: '1px solid #e5e7eb', borderRadius: '10px', padding: '10px 12px', backgroundColor: '#fafafa', flexShrink: 0 }}>
+              style={{ border: '1px solid var(--border)', borderRadius: '10px', padding: '10px 12px', backgroundColor: 'var(--bg-subtle)', flexShrink: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
                 <input data-testid="prompt-title-input" value={p.title} maxLength={PROMPT_TITLE_MAX}
                   onChange={e => update(p.id, { title: e.target.value })}
                   placeholder="按钮标题"
-                  style={{ width: '140px', border: '1px solid #d1d5db', borderRadius: '6px', padding: '5px 8px', fontSize: '12px', outline: 'none', backgroundColor: '#ffffff', color: '#1f2937', WebkitTextFillColor: '#1f2937', caretColor: '#1f2937' }} />
-                <span style={{ fontSize: '11px', color: '#9ca3af' }}>{p.title.trim().length}/{PROMPT_TITLE_MAX}</span>
+                  style={{ width: '140px', border: '1px solid var(--border-strong)', borderRadius: '6px', padding: '5px 8px', fontSize: '12px', outline: 'none', backgroundColor: 'var(--bg-card)', color: 'var(--text-strong)', WebkitTextFillColor: 'var(--text-strong)', caretColor: 'var(--text-strong)' }} />
+                <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{p.title.trim().length}/{PROMPT_TITLE_MAX}</span>
                 <span style={{ flex: 1 }} />
                 <button type="button" data-testid="prompt-move-up" disabled={idx === 0} onClick={() => move(p.id, -1)}
-                  title="上移" style={{ border: 'none', background: 'transparent', color: idx === 0 ? '#d1d5db' : '#6b7280', cursor: idx === 0 ? 'default' : 'pointer', fontSize: '12px' }}>↑</button>
+                  title="上移" style={{ border: 'none', background: 'transparent', color: idx === 0 ? 'var(--border-strong)' : 'var(--text-secondary)', cursor: idx === 0 ? 'default' : 'pointer', fontSize: '12px' }}>↑</button>
                 <button type="button" data-testid="prompt-move-down" disabled={idx === prompts.length - 1} onClick={() => move(p.id, 1)}
-                  title="下移" style={{ border: 'none', background: 'transparent', color: idx === prompts.length - 1 ? '#d1d5db' : '#6b7280', cursor: idx === prompts.length - 1 ? 'default' : 'pointer', fontSize: '12px' }}>↓</button>
+                  title="下移" style={{ border: 'none', background: 'transparent', color: idx === prompts.length - 1 ? 'var(--border-strong)' : 'var(--text-secondary)', cursor: idx === prompts.length - 1 ? 'default' : 'pointer', fontSize: '12px' }}>↓</button>
                 <button type="button" data-testid="prompt-remove" onClick={() => onChange(prompts.filter(x => x.id !== p.id))}
                   title="删除这条"
-                  style={{ border: 'none', background: 'transparent', color: '#9ca3af', cursor: 'pointer', fontSize: '14px', padding: '0 2px' }}>×</button>
+                  style={{ border: 'none', background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '14px', padding: '0 2px' }}>×</button>
               </div>
 
               <textarea data-testid="prompt-template-input" rows={2} value={p.template} maxLength={PROMPT_TEMPLATE_MAX}
                 ref={el => { taRefs.current[p.id] = el }}
                 onChange={e => update(p.id, { template: e.target.value })}
                 placeholder="例如：{{节点}}是什么？"
-                style={{ width: '100%', boxSizing: 'border-box', border: '1px solid #d1d5db', borderRadius: '6px', padding: '7px 9px', fontSize: '12px', lineHeight: 1.6, outline: 'none', resize: 'vertical', backgroundColor: '#ffffff', color: '#1f2937', WebkitTextFillColor: '#1f2937', caretColor: '#1f2937', fontFamily: 'inherit' }} />
+                style={{ width: '100%', boxSizing: 'border-box', border: '1px solid var(--border-strong)', borderRadius: '6px', padding: '7px 9px', fontSize: '12px', lineHeight: 1.6, outline: 'none', resize: 'vertical', backgroundColor: 'var(--bg-card)', color: 'var(--text-strong)', WebkitTextFillColor: 'var(--text-strong)', caretColor: 'var(--text-strong)', fontFamily: 'inherit' }} />
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px' }}>
                 <button type="button" data-testid="prompt-insert-node" onClick={() => insertToken(p.id)}
-                  style={{ border: '1px solid #bfdbfe', backgroundColor: '#eff6ff', color: '#1d4ed8', borderRadius: '6px', padding: '3px 8px', fontSize: '11px', cursor: 'pointer' }}>插入节点名</button>
-                <span style={{ fontSize: '11px', color: '#9ca3af' }}>{p.template.length}/{PROMPT_TEMPLATE_MAX}</span>
+                  style={{ border: '1px solid #bfdbfe', backgroundColor: 'var(--accent-bg)', color: 'var(--accent-text)', borderRadius: '6px', padding: '3px 8px', fontSize: '11px', cursor: 'pointer' }}>插入节点名</button>
+                <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{p.template.length}/{PROMPT_TEMPLATE_MAX}</span>
               </div>
 
-              <div data-testid="prompt-preview" style={{ fontSize: '11px', color: '#6b7280', marginTop: '6px', lineHeight: 1.7, wordBreak: 'break-word' }}>
+              <div data-testid="prompt-preview" style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '6px', lineHeight: 1.7, wordBreak: 'break-word' }}>
                 预览：
                 {promptSegments(p.template).map((seg, i) => seg.token ? (
-                  <span key={i} style={{ backgroundColor: '#dbeafe', color: '#1d4ed8', borderRadius: '4px', padding: '0 4px', fontWeight: 600 }}>{nodeName || '节点名'}</span>
+                  <span key={i} style={{ backgroundColor: '#dbeafe', color: 'var(--accent-text)', borderRadius: '4px', padding: '0 4px', fontWeight: 600 }}>{nodeName || '节点名'}</span>
                 ) : (
                   <span key={i}>{seg.text}</span>
                 ))}
@@ -4722,7 +4903,7 @@ function PromptLibrary({ prompts, onChange, onClose, nodeName }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '14px', flexShrink: 0 }}>
           <button type="button" data-testid="prompt-add" onClick={addPrompt} disabled={prompts.length >= PROMPT_LIMIT}
             style={{
-              border: '1px solid #e5e7eb', backgroundColor: 'white', color: prompts.length >= PROMPT_LIMIT ? '#9ca3af' : '#374151',
+              border: '1px solid var(--border)', backgroundColor: 'var(--bg-card)', color: prompts.length >= PROMPT_LIMIT ? 'var(--text-muted)' : 'var(--text-body)',
               borderRadius: '8px', padding: '7px 12px', fontSize: '12px', cursor: prompts.length >= PROMPT_LIMIT ? 'default' : 'pointer'
             }}>＋ 新增一条（{prompts.length}/{PROMPT_LIMIT}）</button>
           <span style={{ flex: 1 }} />
@@ -4754,21 +4935,21 @@ function OutlineTree({ nodes, activeId, onSelect, onRightClick, onOpenMenu, rena
           onMouseLeave={e => { onDragEnd(); if (node.id !== activeId && !isDragging) e.currentTarget.style.backgroundColor = 'transparent' }}
           style={{
             display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 8px', marginLeft: depth * 16, borderRadius: '6px', fontSize: '14px',
-            color: node.id === activeId ? '#1d4ed8' : '#374151',
-            backgroundColor: inside ? '#dbeafe' : (node.id === activeId ? '#eff6ff' : 'transparent'),
+            color: node.id === activeId ? 'var(--accent-text)' : 'var(--text-body)',
+            backgroundColor: inside ? '#dbeafe' : (node.id === activeId ? 'var(--accent-bg)' : 'transparent'),
             outline: inside ? '2px solid #2563eb' : 'none',
             opacity: dragState?.dragId === node.id ? 0.4 : 1,
             cursor: isDragging ? 'grabbing' : 'pointer', userSelect: 'none'
           }}
-          onMouseEnter={e => { if (node.id !== activeId && !isDragging) e.currentTarget.style.backgroundColor = '#f3f4f6' }}>
+          onMouseEnter={e => { if (node.id !== activeId && !isDragging) e.currentTarget.style.backgroundColor = 'var(--bg-muted)' }}>
           {hasChildren ? (
             <span data-testid="node-toggle" data-node-id={node.id} data-collapsed={isCollapsed ? 'true' : 'false'}
               title={isCollapsed ? '展开子节点' : '收起子节点'}
               onClick={e => { e.stopPropagation(); onToggleCollapse(node.id) }}
               onMouseDown={e => e.stopPropagation()}
-              style={{ width: '12px', flexShrink: 0, textAlign: 'center', color: '#9ca3af', fontSize: '9px', cursor: 'pointer' }}>{isCollapsed ? '▶' : '▼'}</span>
+              style={{ width: '12px', flexShrink: 0, textAlign: 'center', color: 'var(--text-muted)', fontSize: '9px', cursor: 'pointer' }}>{isCollapsed ? '▶' : '▼'}</span>
           ) : <span style={{ width: '12px', flexShrink: 0 }} />}
-          <span style={{ color: '#9ca3af', fontSize: '12px' }}>{depth === 0 ? '📚' : '├─'}</span>
+          <span style={{ color: 'var(--text-muted)', fontSize: '12px' }}>{depth === 0 ? '📚' : '├─'}</span>
           {renamingId === node.id ? (
             <input ref={renameInputRef} value={renameValue} onChange={e => setRenameValue(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter') confirmRename() }} onBlur={confirmRename} onClick={e => e.stopPropagation()}
@@ -4778,7 +4959,7 @@ function OutlineTree({ nodes, activeId, onSelect, onRightClick, onOpenMenu, rena
             onClick={e => { e.stopPropagation(); onOpenMenu(e, node.id) }}
             onMouseDown={e => e.stopPropagation()}
             style={{
-              marginLeft: 'auto', flexShrink: 0, border: 'none', background: 'transparent', color: '#6b7280',
+              marginLeft: 'auto', flexShrink: 0, border: 'none', background: 'transparent', color: 'var(--text-secondary)',
               cursor: 'pointer', width: '22px', height: '20px', borderRadius: '4px', padding: 0,
               fontSize: '13px', lineHeight: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
             }}>⋯</button>

@@ -35,7 +35,7 @@ const DEMO_STATE = {
           id: '2', name: '高斯过程', children: [],
           messages: [
             { role: 'user', text: '什么是高斯过程？能用一个生活中的例子解释吗？' },
-            { role: 'ai', text: '配置好左下角 API Key 后，在这里提问，我会用 **Markdown** 流式回答。\n\n划词选中任意内容 → 点「🏷️ 标记」→ 该词会在后续回答中高亮显示 → 点击高亮词即可加入左侧大纲。' },
+            { role: 'ai', text: '配置好左下角 API Key 后，在这里提问，我会用 **Markdown** 流式回答。\n\n划词选中任意内容 → 浮条上可复制或点颜色圆点标记 → 该词会在后续回答中高亮显示 → 点击高亮词即可加入左侧大纲。' },
           ],
         },
         { id: '3', name: '代理函数', children: [], messages: [] },
@@ -228,6 +228,118 @@ test('发送消息：流式渲染回答，并把上下文按 OpenAI 格式提交
   // 演示数据里的历史问答也应带上，且角色名必须是 assistant 而不是 ai
   expect(messages.some(m => m.role === 'assistant')).toBe(true)
   expect(messages.some(m => m.role === 'ai')).toBe(false)
+})
+
+/** 两轮完整问答，用来验证单条消息的删除 */
+function messageActionsState() {
+  return {
+    version: 1,
+    outline: [{
+      id: 'a', name: '单条消息', children: [],
+      messages: [
+        { role: 'user', text: '问题一', id: 'u1' },
+        { role: 'ai', text: '回答一', id: 'a1' },
+        { role: 'user', text: '问题二', id: 'u2' },
+        { role: 'ai', text: '回答二', id: 'a2' },
+      ],
+    }],
+    openTabs: ['a'],
+    panes: [{ id: 'pane-1', tabId: 'a' }],
+    activePaneId: 'pane-1',
+    splitRatio: 50,
+    highlights: [{ text: '回答一', msgId: 'a1', nodeId: 'a', index: 0 }],
+  }
+}
+
+test('对话：删除按钮常显在文本下方，窄屏可见', { tag: ['@F-67'] }, async ({ page }) => {
+  await seed(page, { state: messageActionsState() })
+  await page.goto('/')
+
+  await expect(page.getByTestId('msg-user')).toHaveCount(2)
+  await expect(page.getByTestId('msg-ai')).toHaveCount(2)
+
+  // 删除按钮一直显示，不需要悬停才出现；「重新生成」已移除
+  const firstAi = page.getByTestId('msg-ai').first()
+  const firstAiRow = firstAi.locator('..')
+  await expect(firstAiRow.locator('.msg-actions')).toHaveCSS('opacity', '1')
+  await expect(firstAiRow.getByTestId('msg-delete')).toBeVisible()
+  await expect(page.getByTestId('msg-regenerate')).toHaveCount(0)
+
+  // 删除按钮在气泡下方，而不是挤在左右两侧
+  const bubbleBox = await firstAi.boundingBox()
+  const btnBox = await firstAiRow.getByTestId('msg-delete').boundingBox()
+  expect(btnBox.y).toBeGreaterThan(bubbleBox.y + bubbleBox.height - 1)
+
+  // 窄屏下按钮完整落在视口内，仍位于气泡下方
+  await page.setViewportSize({ width: 360, height: 720 })
+  const narrowBox = await firstAiRow.getByTestId('msg-delete').boundingBox()
+  const narrowBubble = await firstAi.boundingBox()
+  expect(narrowBox.x).toBeGreaterThanOrEqual(0)
+  expect(narrowBox.x + narrowBox.width).toBeLessThanOrEqual(360)
+  expect(narrowBox.y).toBeGreaterThan(narrowBubble.y + narrowBubble.height - 1)
+
+  await firstAiRow.getByTestId('msg-delete').click()
+
+  // 只删这一条：第二条回答与两条提问都不动
+  await expect(page.getByTestId('msg-ai')).toHaveCount(1)
+  await expect(page.getByTestId('msg-ai').locator('.markdown-body')).toHaveText('回答二')
+  await expect(page.getByTestId('msg-user')).toHaveCount(2)
+
+  // 删除时连带清掉挂在这条消息上的高亮
+  await page.waitForTimeout(700)
+  const saved = await page.evaluate(k => JSON.parse(localStorage.getItem(k)), STORAGE_KEY)
+  expect(saved.highlights).toHaveLength(0)
+
+  // 用户消息同样可以删除
+  const firstUserRow = page.getByTestId('msg-user').first().locator('..')
+  await firstUserRow.getByTestId('msg-delete').click()
+  await expect(page.getByTestId('msg-user')).toHaveCount(1)
+
+  // 刷新后删除结果仍在
+  await page.waitForTimeout(700)
+  await page.reload()
+  await expect(page.getByTestId('msg-user')).toHaveCount(1)
+  await expect(page.getByTestId('msg-ai')).toHaveCount(1)
+})
+
+test('外观：默认跟随系统，按钮可切亮/暗并在刷新后保持', { tag: ['@F-68'] }, async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await seed(page)
+  await page.goto('/')
+
+  const html = page.locator('html')
+  const toggle = page.getByTestId('theme-toggle')
+
+  // 默认跟随系统：系统深色就直接用深色，且侧栏换成深色底
+  await expect(toggle).toHaveAttribute('data-theme-mode', 'system')
+  await expect(html).toHaveAttribute('data-theme', 'dark')
+  await expect(page.getByTestId('outline')).toHaveCSS('background-color', 'rgb(19, 16, 36)')
+
+  // 系统外观变化时实时跟随
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect(html).toHaveAttribute('data-theme', 'light')
+  await expect(page.getByTestId('outline')).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+
+  // 手动切换：亮色 → 深色 → 跟随系统
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('data-theme-mode', 'light')
+  await expect(html).toHaveAttribute('data-theme', 'light')
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('data-theme-mode', 'dark')
+  await expect(html).toHaveAttribute('data-theme', 'dark')
+  await expect(page.getByTestId('outline')).toHaveCSS('background-color', 'rgb(19, 16, 36)')
+
+  // 第三次点击回到跟随系统
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('data-theme-mode', 'system')
+  await expect(html).toHaveAttribute('data-theme', 'light')
+
+  // 选中的模式刷新后保持
+  await toggle.click() // 亮色
+  await toggle.click() // 深色
+  await page.reload()
+  await expect(page.getByTestId('theme-toggle')).toHaveAttribute('data-theme-mode', 'dark')
+  await expect(html).toHaveAttribute('data-theme', 'dark')
 })
 
 // ---------------------------------------------------------------- 持久化
@@ -772,11 +884,28 @@ async function highlightedOrdinals(page, needle) {
   }, needle)
 }
 
-test('划词：选中文字出现标记按钮并高亮该词', { tag: ['@F-27'] }, async ({ page }) => {
+test('划词：选中文字出现复制与四色浮条，点颜色高亮该词', { tag: ['@F-27'] }, async ({ page }) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   await seed(page)
   await page.goto('/')
   await openDefaultTabs(page)
 
+  await selectInAnswer(page, 'Markdown')
+  const bar = page.getByTestId('marker-bar')
+  await expect(bar).toBeVisible()
+  // 浮条只有「复制」和四个颜色圆点，不再有 🏷️ 或「标记」字样
+  await expect(bar).not.toContainText('🏷️')
+  await expect(bar).not.toContainText('标记')
+  await expect(page.getByTestId('marker-copy')).toHaveText('复制')
+  await expect(page.getByTestId('marker-btn')).toBeVisible()
+
+  // 复制：把选中原文写入剪贴板，浮条收起，正文不受影响
+  await page.getByTestId('marker-copy').click()
+  await expect(page.getByTestId('marker-btn')).toBeHidden()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('Markdown')
+  await expect(page.locator('.hl-term')).toHaveCount(0)
+
+  // 再选一次，点黄色圆点照常高亮
   await selectInAnswer(page, 'Markdown')
   await expect(page.getByTestId('marker-btn')).toBeVisible()
   await page.getByTestId('marker-btn').click()
@@ -895,6 +1024,9 @@ test('划词：四种颜色可选，可换色且刷新后保持', { tag: ['@F-38
   const answer = page.getByTestId('msg-ai').first()
 
   await selectInAnswer(page, '甲')
+  await expect(page.getByTestId('marker-bar')).toBeVisible()
+  await expect(page.getByTestId('marker-bar')).not.toContainText('🏷️')
+  await expect(page.getByTestId('marker-copy')).toBeVisible()
   for (const id of ['marker-btn', 'marker-blue', 'marker-pink', 'marker-green']) {
     await expect(page.getByTestId(id)).toBeVisible()
   }
@@ -1181,7 +1313,8 @@ test('知识图谱：模型返回非结构化内容时降级为文本', { tag: [
 
 // ---------------------------------------------------------------- 高亮词操作菜单
 
-test('高亮词：右键可换色、加入大纲或删除标记', { tag: ['@F-30'] }, async ({ page }) => {
+test('高亮词：右键可换色、复制、加入大纲或删除标记', { tag: ['@F-30'] }, async ({ page }) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   await seed(page)
   await page.goto('/')
   await openDefaultTabs(page)
@@ -1191,13 +1324,21 @@ test('高亮词：右键可换色、加入大纲或删除标记', { tag: ['@F-30
   const term = page.locator('.hl-term', { hasText: 'Markdown' })
   await expect(term).toHaveCount(1)
 
-  // 右键高亮词 → 出现颜色与两个操作
+  // 右键高亮词 → 出现颜色与三个操作
   await term.click({ button: 'right' })
   await expect(page.getByTestId('hl-menu')).toBeVisible()
+  await expect(page.getByTestId('hl-copy')).toContainText('复制')
   await expect(page.getByTestId('hl-add')).toContainText('加入大纲')
   await expect(page.getByTestId('hl-remove')).toContainText('删除标记')
 
+  // 复制：原文进剪贴板，菜单收起，高亮保留
+  await page.getByTestId('hl-copy').click()
+  await expect(page.getByTestId('hl-menu')).toBeHidden()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('Markdown')
+  await expect(term).toHaveCount(1)
+
   // 点空白处关闭
+  await term.click({ button: 'right' })
   await page.mouse.click(640, 520)
   await expect(page.getByTestId('hl-menu')).toBeHidden()
 
