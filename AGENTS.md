@@ -5,6 +5,7 @@
 ## 项目速览
 
 - 产品代码：`nonlinear/`（Next 16 + React 19，单文件 `app/page.js`）。
+- 早期版本：`Threadscape-share/`（2026-08-25 的 TypeScript 试作，冻结保留，仅作设计演进回溯；新改动一律落在 `nonlinear/`）。
 - 功能规格（单一事实来源）：[docs/功能规格.md](docs/功能规格.md)。
 - 端到端测试：`nonlinear/tests/app.spec.mjs`，Playwright + 本地 Chrome。
 

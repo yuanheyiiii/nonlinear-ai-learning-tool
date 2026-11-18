@@ -12,6 +12,7 @@
 | 路径 | 定位 | 状态 |
 | --- | --- | --- |
 | **`nonlinear/`** | **产品代码**（Next.js + JS + DeepSeek） | 唯一代码主线，功能规格 + 81 条端到端测试 |
+| `Threadscape-share/` | 2026-08-25 的 TypeScript 早期版本 | 历史保留，只用来回看设计演进，不再开发 |
 | `archive/versions/` | 历史代码快照（5 份 RTF） | 只读归档，见其中的 README |
 | `docs/` | 分析与说明文档 | `项目内容分析报告.md` 等 |
 | `非线性AI学习工具.pptx` | 12 页汇报稿 | 困境 / 竞品 / 调研 / 方案 |
@@ -35,6 +36,17 @@ npm run dev
 ```
 
 首次打开页面会弹出设置面板，粘贴你自己的 DeepSeek API Key 即可。密钥只保存在浏览器 `localStorage`，不会进入构建产物，也不随仓库分发。
+
+### 早期版本：Threadscape-share（仅作回溯）
+
+`Threadscape-share/` 是这个项目最早的 TypeScript 版本（2026-08-25）：服务端持钥、扁平 `nodes[]` 数据层、稍后提问队列、维基摘要资料卡。它的界面和交互后来在 `nonlinear` 里重做并超过了，所以这份代码**冻结在当年的状态**，不接受改动，跑起来只为对照当年的设计。
+
+```bash
+cd Threadscape-share
+npm install
+cp .env.example .env.local   # 填 OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL
+npm run dev -- -p 3001
+```
 
 ### 本地单机使用
 
