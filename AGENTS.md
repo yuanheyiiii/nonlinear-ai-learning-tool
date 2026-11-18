@@ -4,8 +4,7 @@
 
 ## 项目速览
 
-- 主线产品：`nonlinear/`（Next 16 + React 19，单文件 `app/page.js`）。
-- 参考实现：`Threadscape-share/`（不并行开发，只借鉴）。
+- 产品代码：`nonlinear/`（Next 16 + React 19，单文件 `app/page.js`）。
 - 功能规格（单一事实来源）：[docs/功能规格.md](docs/功能规格.md)。
 - 端到端测试：`nonlinear/tests/app.spec.mjs`，Playwright + 本地 Chrome。
 
