@@ -14,6 +14,8 @@ console.log('[1/4] 构建 Next standalone 产物…')
 execFileSync('npm', ['run', 'build'], {
   cwd: sourceDir,
   stdio: 'inherit',
+  // Windows 上 npm 是 npm.cmd，必须借 shell 才能调起
+  shell: process.platform === 'win32',
   env: {
     ...process.env,
     BUILD_STANDALONE: '1',
