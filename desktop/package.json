@@ -1,0 +1,85 @@
+{
+  "name": "nonlinear-desktop",
+  "productName": "非线性 AI 学习工具",
+  "version": "0.1.0",
+  "private": true,
+  "description": "非线性 AI 学习工具 · 桌面版",
+  "author": "yuanheyiiii",
+  "main": "main.js",
+  "scripts": {
+    "prepare:app": "node scripts/prepare-app.mjs",
+    "start": "npm run prepare:app && electron .",
+    "dist:mac": "npm run prepare:app && npm run dist:mac:arm64 && npm run dist:mac:x64",
+    "dist:mac:arm64": "electron-builder --mac dmg --arm64",
+    "dist:mac:x64": "electron-builder --mac dmg --x64",
+    "dist:win": "npm run prepare:app && electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.yuanheyiiii.nonlinear",
+    "productName": "非线性 AI 学习工具",
+    "copyright": "© 2026 yuanheyiiii",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "main.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/app",
+        "to": "app"
+      }
+    ],
+    "afterPack": "scripts/after-pack.cjs",
+    "mac": {
+      "category": "public.app-category.education",
+      "target": [
+        "dmg"
+      ],
+      "artifactName": "Nonlinear-AI-${version}-${arch}.${ext}",
+      "identity": null,
+      "darkModeSupport": true
+    },
+    "dmg": {
+      "title": "非线性 AI 学习工具",
+      "contents": [
+        {
+          "x": 140,
+          "y": 180
+        },
+        {
+          "x": 400,
+          "y": 180,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Nonlinear-AI-Setup-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "非线性 AI 学习工具",
+      "artifactName": "Nonlinear-AI-Setup-${version}.${ext}"
+    }
+  }
+}
