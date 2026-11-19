@@ -60,11 +60,13 @@ npm run dev -- -p 3001
 
 `desktop/` 是一个 Electron 壳：启动时在本机起一个只监听 `127.0.0.1` 的 Next 服务端，再加载窗口，所以对话、附件解析、知识图谱和网页版完全一致，Key 仍然只存本机。
 
-| 平台 | 产物 | 构建命令 |
+| 系统 | 安装包 | 构建命令 |
 | --- | --- | --- |
-| macOS（Apple Silicon） | `Nonlinear-AI-x.y.z-arm64.dmg` | `cd desktop && npm run dist:mac:arm64` |
-| macOS（Intel） | `Nonlinear-AI-x.y.z-x64.dmg` | `cd desktop && npm run dist:mac:x64` |
-| Windows 10/11 x64 | `Nonlinear-AI-Setup-x.y.z.exe` | `cd desktop && npm run dist:win` |
+| macOS 11+ · Apple Silicon（M1/M2/M3/M4） | `NonlinearAI-x.y.z-macOS-Apple-Silicon.dmg` | `cd desktop && npm run dist:mac:arm64` |
+| macOS 11+ · Intel（x86_64） | `NonlinearAI-x.y.z-macOS-Intel.dmg` | `cd desktop && npm run dist:mac:x64` |
+| Windows 10/11 · 64 位（x64） | `NonlinearAI-x.y.z-Windows-x64-Setup.exe` | `cd desktop && npm run dist:win` |
+
+文件名统一为 `NonlinearAI-<版本>-<系统>-<芯片或架构>[-Setup].<扩展名>`，看名字就能选对：Intel Mac 装了 Apple Silicon 包会直接提示无法打开；Windows 的 exe 是安装向导（`Setup`），dmg 拖进「应用程序」即可。
 
 首次先 `cd desktop && npm install`。脚本会自动构建 `nonlinear` 的 standalone 产物，不需要手动 build。Windows 包在 macOS 上也能打（electron-builder 用纯 JS 改写 exe 资源，不需要 wine）；`.github/workflows/desktop-build.yml` 提供 Windows runner 上的可复现构建。
 

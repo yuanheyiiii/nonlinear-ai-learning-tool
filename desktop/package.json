@@ -42,7 +42,7 @@
       "target": [
         "dmg"
       ],
-      "artifactName": "Nonlinear-AI-${version}-${arch}.${ext}",
+      "artifactName": "NonlinearAI-${version}-macOS-${arch}.${ext}",
       "identity": null,
       "darkModeSupport": true
     },
@@ -71,7 +71,7 @@
           ]
         }
       ],
-      "artifactName": "Nonlinear-AI-Setup-${version}-${arch}.${ext}"
+      "artifactName": "NonlinearAI-${version}-Windows-${arch}-Setup.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -80,7 +80,8 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "非线性 AI 学习工具",
-      "artifactName": "Nonlinear-AI-Setup-${version}.${ext}"
-    }
+      "artifactName": "NonlinearAI-${version}-Windows-${arch}-Setup.${ext}"
+    },
+    "afterAllArtifactBuild": "scripts/rename-artifacts.cjs"
   }
 }
