@@ -56,6 +56,25 @@ npm run dev -- -p 3001
 - 想分享给别人，直接把仓库发过去让他自己装，不要共用同一份浏览器数据；
 - 模型 API Key 也只在你自己的浏览器里，不进构建产物、不上传。
 
+## 桌面安装包
+
+`desktop/` 是一个 Electron 壳：启动时在本机起一个只监听 `127.0.0.1` 的 Next 服务端，再加载窗口，所以对话、附件解析、知识图谱和网页版完全一致，Key 仍然只存本机。
+
+| 平台 | 产物 | 构建命令 |
+| --- | --- | --- |
+| macOS（Apple Silicon） | `Nonlinear-AI-x.y.z-arm64.dmg` | `cd desktop && npm run dist:mac:arm64` |
+| macOS（Intel） | `Nonlinear-AI-x.y.z-x64.dmg` | `cd desktop && npm run dist:mac:x64` |
+| Windows 10/11 x64 | `Nonlinear-AI-Setup-x.y.z.exe` | `cd desktop && npm run dist:win` |
+
+首次先 `cd desktop && npm install`。脚本会自动构建 `nonlinear` 的 standalone 产物，不需要手动 build。Windows 包在 macOS 上也能打（electron-builder 用纯 JS 改写 exe 资源，不需要 wine）；`.github/workflows/desktop-build.yml` 提供 Windows runner 上的可复现构建。
+
+安装包没有代码签名：
+
+- macOS 若提示「已损坏」，右键 →「打开」，或 `xattr -dr com.apple.quarantine "/Applications/非线性 AI 学习工具.app"`；
+- Windows 会弹 SmartScreen，点「更多信息」→「仍要运行」。
+
+应用数据（大纲存档、API Key）在各自系统的应用数据目录里，换机器不会自动同步。
+
 ---
 
 ## 自动化测试

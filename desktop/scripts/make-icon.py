@@ -73,6 +73,11 @@ def main() -> None:
     icon.save(out)
     print("icon ->", out, f"{OUT}x{OUT}")
 
+    # Windows 只认 .ico，一并生成多尺寸，免得打包时又退回 Electron 默认图标
+    ico = out.with_suffix(".ico")
+    icon.save(ico, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    print("icon ->", ico)
+
 
 if __name__ == "__main__":
     main()

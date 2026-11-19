@@ -1,5 +1,8 @@
 name: 打包桌面安装包
 
+# Windows 安装包在 Windows runner 上构建，保证与真实安装环境一致
+# （本地 macOS 也能打：cd desktop && npm run dist:win；dmg 用 npm run dist:mac）
+
 on:
   workflow_dispatch:
   push:
@@ -40,35 +43,3 @@ jobs:
           path: desktop/dist/*.exe
           if-no-files-found: error
 
-  macos:
-    name: macOS arm64（DMG）
-    runs-on: macos-14
-    defaults:
-      run:
-        working-directory: desktop
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: |
-            nonlinear/package-lock.json
-            desktop/package-lock.json
-
-      - name: 安装网页端依赖
-        working-directory: nonlinear
-        run: npm ci
-
-      - name: 安装桌面端依赖
-        run: npm ci
-
-      - name: 构建 Next standalone 并打包
-        run: npm run dist:mac:arm64
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-dmg
-          path: desktop/dist/*.dmg
-          if-no-files-found: error
