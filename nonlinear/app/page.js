@@ -3,6 +3,8 @@
 import { useState, useRef, useEffect, useMemo } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
+import rehypeKatex from 'rehype-katex'
 
 // 本地存档键名与版本；结构不兼容时递增版本即可让旧存档自然失效
 const STORAGE_KEY = 'nonlinear-outline-v1'
@@ -133,6 +135,11 @@ input::placeholder,textarea::placeholder{color:var(--text-muted);opacity:1}
 .markdown-body th,.markdown-body td{border:1px solid var(--border);padding:6px 10px;text-align:left}
 .markdown-body th{background:var(--bg-app);font-weight:600}
 .markdown-body a{color:var(--link);text-decoration:underline}
+/* 公式：KaTeX 输出 HTML，长公式在气泡内横向滚动，不撑破布局 */
+.markdown-body .katex{font-size:1.05em}
+.markdown-body .katex-display{margin:10px 0;overflow-x:auto;overflow-y:hidden;padding:2px 1px}
+.markdown-body .katex-display>.katex{display:block}
+.markdown-body .katex-error{color:var(--danger-text);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
 .hl-term{background:#fef08a;color:#92400e;padding:1px 0;border-radius:0;cursor:pointer;font-weight:600}
 .hl-term:hover{filter:brightness(0.94)}
 .hl-term[data-color="blue"]{background:#bfdbfe;color:#1e3a8a}
@@ -482,6 +489,14 @@ function findNodeById(nodes, id) {
     }
   }
   return null
+}
+
+// 收集一棵子树里所有节点 id：删除节点时标签、分屏要跟着整枝一起关
+function collectSubtreeIds(node, acc = []) {
+  if (!node) return acc
+  acc.push(node.id)
+  for (const child of node.children || []) collectSubtreeIds(child, acc)
+  return acc
 }
 
 // 搜索结果片段：截取命中词前后一小段，压掉换行
@@ -958,7 +973,28 @@ async function digestConversation(turns, apiKey, config, { prompt = DIGEST_PROMP
 /* ============================================================
    Markdown 视图组件（方案二：自定义 strong 渲染器）
    ============================================================ */
+
+// 模型输出公式的定界符并不统一：$...$、$$...$$、\(...\)、\[...\] 都会出现。
+// remark-math 只认前两种，而且单行 $$x$$ 会被当成行内公式，
+// 所以先统一成它认识的写法，再交给 KaTeX 排版。
+// 代码块与行内代码原样跳过，避免把示例里的 LaTeX 也改写掉。
+function normalizeMathDelimiters(text) {
+  if (!text || !/[\\$]/.test(text)) return text
+  const codes = []
+  const masked = text.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`/g, (m) => {
+    codes.push(m)
+    return `\u0000${codes.length - 1}\u0000`
+  })
+  const normalized = masked
+    .replace(/\\\[([\s\S]+?)\\\]/g, (_, body) => `$$${body}$$`)
+    .replace(/\\\(([\s\S]+?)\\\)/g, (_, body) => `$${body}$`)
+    // 单行 $$...$$ 补成独占一行的块级公式；跨行的本来就是块级，不会被这条匹配
+    .replace(/\$\$[ \t]*([^\n$]+?)[ \t]*\$\$/g, (_, body) => `\n\n$$\n${body}\n$$\n\n`)
+  return normalized.replace(/\u0000(\d+)\u0000/g, (_, i) => codes[Number(i)] || '')
+}
+
 function MarkdownView({ text, highlights, onTermClick, onTermContextMenu, onTermDoubleClick }) {
+  const source = useMemo(() => normalizeMathDelimiters(text), [text])
   const marks = useMemo(
     () => (highlights || [])
       .filter(h => h && h.text)
@@ -973,8 +1009,14 @@ function MarkdownView({ text, highlights, onTermClick, onTermContextMenu, onTerm
       })),
     [highlights]
   )
+  // 公式先由 rehype-katex 转成 HTML，后续的高亮插件靠 .katex 类跳过公式内部。
+  // output:'html' 不生成隐藏的 MathML 副本：这份副本会混进 textContent，
+  // 让划词高亮按字符位置计算的序号整体错位。
   const rehypePlugins = useMemo(
-    () => (marks.length > 0 ? [[rehypeHighlightTerms, { marks }]] : []),
+    () => [
+      [rehypeKatex, { throwOnError: false, strict: false, output: 'html', errorColor: '#dc2626' }],
+      ...(marks.length > 0 ? [[rehypeHighlightTerms, { marks }]] : []),
+    ],
     [marks]
   )
 
@@ -1009,8 +1051,8 @@ function MarkdownView({ text, highlights, onTermClick, onTermContextMenu, onTerm
 
   return (
     <div className="markdown-body">
-      <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]} rehypePlugins={rehypePlugins} components={components}>
-        {text}
+      <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkMath]} rehypePlugins={rehypePlugins} components={components}>
+        {source}
       </ReactMarkdown>
     </div>
   )
@@ -1140,6 +1182,34 @@ function matchOutlineTerm(index, label) {
   return index.exact.get(normalizeTerm(label))
     ?? index.loose.get(normalizeTerm(label, true))
     ?? null
+}
+
+/** 选词表校验：只认非空字符串，去空白、限长、去重、限条数，坏数据不让页面白屏 */
+function normalizeTermList(raw) {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set()
+  const out = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const text = item.trim().slice(0, 40)
+    if (!text || seen.has(text)) continue
+    seen.add(text)
+    out.push(text)
+    if (out.length >= 60) break
+  }
+  return out
+}
+
+/** 各范围各存一份词表；存档里坏掉的范围直接丢掉 */
+function normalizeTermsByScope(raw) {
+  if (!raw || typeof raw !== 'object') return {}
+  const out = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (!key || key.length > 64) continue
+    const terms = normalizeTermList(value)
+    if (terms.length) out[key] = terms
+  }
+  return out
 }
 
 /**
@@ -1512,6 +1582,11 @@ function outlineGraphSignature(nodes) {
   return parts.join('|')
 }
 
+/** 图谱签名：范围 + 大纲 + 词表，词表一改就不再复用旧图 */
+function graphSignature(scopeKey, nodes, terms) {
+  return `${scopeKey}|${outlineGraphSignature(nodes)}|${Array.isArray(terms) ? terms.join('~') : ''}`
+}
+
 /** 找到节点，连同从顶层到它的路径一起返回 */
 function findNodeWithPath(nodes, id) {
   for (const node of Array.isArray(nodes) ? nodes : []) {
@@ -1606,7 +1681,8 @@ function restoreGraph(raw) {
   }
   // 内存里当前这份也进 cache，复用判断就只有一条路径；写盘时再把重复的那份去掉
   cache[scope] = current
-  return { ...current, scope, cache }
+  const termSets = normalizeTermsByScope(raw.termSets)
+  return { ...current, scope, cache, termSets }
 }
 
 /* ============================================================
@@ -2388,7 +2464,21 @@ export default function Home() {
   // ===== 右键菜单 / 查重弹窗 / 知识图谱 =====
   const [contextMenu, setContextMenu] = useState(null)
   const [dupDialog, setDupDialog] = useState(null)
-  const [graph, setGraph] = useState({ open: false, text: '', loading: false, error: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0, view: { nodeOffsets: {}, relationCurves: {}, collapsed: [] }, signature: '', notice: '', scope: 'all', scopeLabel: '', cache: {} })
+  // 删除单条聊天记录前先弹确认，避免误点常显的「删除」直接丢内容
+  const [deleteConfirm, setDeleteConfirm] = useState(null)
+  // 删除节点（整棵子树）前同样先确认
+  const [deleteNodeConfirm, setDeleteNodeConfirm] = useState(null)
+  useEffect(() => {
+    if (!deleteConfirm && !deleteNodeConfirm) return
+    const onKey = e => {
+      if (e.key !== 'Escape') return
+      setDeleteConfirm(null)
+      setDeleteNodeConfirm(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [deleteConfirm, deleteNodeConfirm])
+  const [graph, setGraph] = useState({ open: false, tab: 'chart', text: '', loading: false, error: '', tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0, view: { nodeOffsets: {}, relationCurves: {}, collapsed: [] }, signature: '', notice: '', scope: 'all', scopeLabel: '', cache: {}, termSets: {}, terms: [] })
   // 重新生成图谱时换 key，让画布丢掉上一张图的拖动坐标
   const [graphViewKey, setGraphViewKey] = useState(0)
 
@@ -2487,10 +2577,12 @@ function applySavedState(saved) {
       ...p,
       tabId: p.tabId && findNodeById(nodes, p.tabId) ? p.tabId : null,
     }))
+    let savedActivePaneId = 'pane-1'
     if (validPanes.length > 0) {
       setPanes(validPanes)
       const validActive = validPanes.some(p => p.id === saved.activePaneId)
-      setActivePaneId(validActive ? saved.activePaneId : validPanes[0].id)
+      savedActivePaneId = validActive ? saved.activePaneId : validPanes[0].id
+      setActivePaneId(savedActivePaneId)
     } else {
       setPanes([{ id: 'pane-1', tabId: null }])
       setActivePaneId('pane-1')
@@ -2510,7 +2602,14 @@ function applySavedState(saved) {
 
     // 上次的图谱：结构和拖动结果都还原，坏数据就当没有，别把页面弄白
     const restoredGraph = restoreGraph(saved.graph)
-    if (restoredGraph) setGraph(g => ({ ...g, ...restoredGraph }))
+    if (restoredGraph) {
+      const scope = graphScopeFor(nodes, validPanes.find(p => p.id === savedActivePaneId)?.tabId)
+      const savedTerms = restoredGraph.termSets?.[scope.key]
+      setGraph(g => ({
+        ...g, ...restoredGraph,
+        terms: savedTerms || Array.from(collectAllNames(scope.nodes)).filter(Boolean),
+      }))
+    }
     return true
   }
 
@@ -2524,6 +2623,7 @@ function applySavedState(saved) {
             tree: graph.tree, floaters: graph.floaters, relations: graph.relations,
             view: graph.view, signature: graph.signature,
             scope: graph.scope,
+            termSets: graph.termSets || {},
             // 当前范围的那份已经在顶层，cache 里只留别的范围，别让存档翻倍
             cache: Object.fromEntries(
               Object.entries(graph.cache || {}).filter(([key]) => key !== graph.scope)
@@ -2625,7 +2725,30 @@ function applySavedState(saved) {
   }
 
   // ===== 删除节点 =====
+  // 右键点「删除」先统计这棵子树，确认后才真正移除
+  function askDeleteNode(targetId) {
+    const target = findNodeById(outline, targetId)
+    setContextMenu(null)
+    if (!target) return
+    let nodeCount = 0
+    let msgCount = 0
+    ;(function walk(n) {
+      nodeCount += 1
+      msgCount += (n.messages || []).length
+      for (const child of n.children || []) walk(child)
+    })(target)
+    setDeleteNodeConfirm({
+      id: targetId,
+      name: target.name,
+      nodeCount,
+      childCount: (target.children || []).length,
+      childNames: (target.children || []).slice(0, 4).map(c => c.name),
+      msgCount,
+    })
+  }
+
   function deleteNode(targetId) {
+    const ids = new Set(collectSubtreeIds(findNodeById(outline, targetId)))
     setOutline(prev => {
       function remove(nodes) {
         return nodes.filter(n => n.id !== targetId)
@@ -2633,11 +2756,12 @@ function applySavedState(saved) {
       }
       return remove(prev)
     })
-    setOpenTabs(prev => prev.filter(t => t !== targetId))
-    setPanes(prev => {
-      const filtered = prev.filter(p => p.tabId !== targetId)
-      return filtered.length > 0 ? filtered : [{ id: 'pane-1', tabId: null }]
-    })
+    // 整枝的标签与分屏一起关闭，避免留下指向已删节点的空标签
+    setOpenTabs(prev => prev.filter(t => !ids.has(t)))
+    const remaining = panes.filter(p => !ids.has(p.tabId))
+    const nextPanes = remaining.length > 0 ? remaining : [{ id: 'pane-1', tabId: null }]
+    setPanes(nextPanes)
+    if (!nextPanes.some(p => p.id === activePaneId)) setActivePaneId(nextPanes[0].id)
     setContextMenu(null)
   }
 
@@ -3370,6 +3494,18 @@ function applySavedState(saved) {
     await runChat(tabId, { historyMessages: completed, userText, attachment: att, visionUrl, targetMsgId: tempId })
   }
 
+  // 点「删除」先弹出确认，记住要删的是哪一条，确认后再真正移除
+  function askDeleteMessage(tabId, index) {
+    const msg = findMessages(outline, tabId)[index]
+    if (!msg) return
+    const raw = (msg.text || '').replace(/\s+/g, ' ').trim()
+    setDeleteConfirm({
+      tabId, index, role: msg.role,
+      preview: raw.length > 80 ? `${raw.slice(0, 80)}…` : raw,
+      attachment: msg.attachment?.name || '',
+    })
+  }
+
   // 删除单条消息：只移除这一条，并清掉挂在它上面的高亮
   function deleteMessage(tabId, index) {
     const messages = findMessages(outline, tabId)
@@ -3392,25 +3528,28 @@ function applySavedState(saved) {
     if (!apiKey) { setShowSettings(true); return }
     // 只按当前打开的这一枝生成，别的主题不混进来
     const scope = graphScopeFor(outline, panes.find(p => p.id === activePaneId)?.tabId)
-    const terms = Array.from(collectAllNames(scope.nodes)).filter(Boolean)
+    // 词表：优先用这一范围上次编辑过的，没有就用这一枝大纲里的名词
+    const fallbackTerms = Array.from(collectAllNames(scope.nodes)).filter(Boolean)
+    const terms = normalizeTermList(graph.termSets?.[scope.key]?.length ? graph.termSets[scope.key] : fallbackTerms)
+    const nextTermSets = { ...(graph.termSets || {}), [scope.key]: terms }
     // 少于 3 个名词画不出层级（解析层也要求至少 3 个节点），先提示别白花一次 token
     if (terms.length < 3) {
       setGraph(g => ({
-        ...g, open: true, error: '',
-        notice: terms.length === 0
-          ? `「${scope.label}」这一枝还没有名词，先在节点里聊几句、把关键概念加进大纲。`
-          : `「${scope.label}」这一枝只有 ${terms.length} 个名词，至少要有 3 个才能画出层级图，先多建几个节点。`
+        ...g, open: true, tab: 'terms', terms, termSets: nextTermSets, error: '', notice:
+          terms.length === 0
+            ? `「${scope.label}」这一枝还没有词，先在下面的选词表里添几个。`
+            : `选词表只有 ${terms.length} 个词，至少要有 3 个才能画出层级图，先多添几个词。`
       }))
       return
     }
-    const signature = `${scope.key}|${outlineGraphSignature(scope.nodes)}`
+    const signature = graphSignature(scope.key, scope.nodes, terms)
     const cached = graph.cache && graph.cache[scope.key]
     // 这一枝没变就直接打开上次的图，省一次模型调用
     if (!force && cached && cached.signature === signature) {
       setGraph(g => ({
         ...g,
         ...cached,
-        open: true,
+        open: true, tab: 'chart', terms, termSets: nextTermSets,
         error: '',
         scope: scope.key,
         scopeLabel: scope.label,
@@ -3425,10 +3564,10 @@ function applySavedState(saved) {
 
     setGraphViewKey(k => k + 1)
     setGraph(g => ({
-      ...g, open: true, text: '', loading: true, error: '', notice: '',
+      ...g, open: true, tab: 'chart', text: '', loading: true, error: '', notice: '',
       tree: null, floaters: [], relations: [], count: 0, levels: 0, received: 0,
       view: { nodeOffsets: {}, relationCurves: {}, collapsed: [] },
-      signature: '', scope: scope.key, scopeLabel: scope.label
+      signature: '', scope: scope.key, scopeLabel: scope.label, terms, termSets: nextTermSets
     }))
 
     const messages = [
@@ -3477,6 +3616,25 @@ function applySavedState(saved) {
     } catch (err) {
       setGraph(g => ({ ...g, loading: false, error: explainChatError(err) }))
     }
+  }
+
+  // ===== 选词表编辑：只改词表，不碰大纲；按「按此生成」才出图 =====
+  function setGraphTerms(updater) {
+    setGraph(g => {
+      const raw = typeof updater === 'function' ? updater(g.terms || []) : updater
+      // 编辑中保留空串，让用户能清空重打；换行和超长在这里就截掉
+      const terms = (Array.isArray(raw) ? raw : []).slice(0, 60)
+        .map(t => String(t ?? '').replace(/[\r\n]+/g, ' ').slice(0, 40))
+      return {
+        ...g, terms, notice: '',
+        termSets: { ...(g.termSets || {}), [g.scope]: terms },
+      }
+    })
+  }
+
+  function resetGraphTerms() {
+    const scope = graphScopeFor(outline, panes.find(p => p.id === activePaneId)?.tabId)
+    setGraphTerms(Array.from(collectAllNames(scope.nodes)).filter(Boolean))
   }
 
   // 拖动结束才提交一次，拖动过程中由图谱组件自己维护临时坐标
@@ -3845,7 +4003,7 @@ function applySavedState(saved) {
               onTermContextMenu={(mark, e) => openTermMenu(mark, e, pane.tabId)}
               onTermDoubleClick={(mark, e) => handleTermDoubleClick(mark, e, pane.tabId)}
               onSend={(text, attachment) => sendMessage(pane.tabId, text, attachment)}
-              onDeleteMessage={index => deleteMessage(pane.tabId, index)}
+              onDeleteMessage={index => askDeleteMessage(pane.tabId, index)}
               isPaneDragging={paneDrag?.dragId === pane.id && paneDrag?.active}
               isPaneDropTarget={paneDrag?.active && paneDrag?.overId === pane.id && paneDrag?.dragId !== pane.id}
               onPaneDragStart={handlePaneDragStart}
@@ -4008,7 +4166,7 @@ function applySavedState(saved) {
             onMouseEnter={e => e.target.style.backgroundColor = 'var(--bg-muted)'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>重命名</div>
           <div data-testid="menu-new-branch" onClick={() => addEmptyBranch(contextMenu.nodeId)} style={{ padding: '8px 12px', fontSize: '13px', color: 'var(--text-body)', cursor: 'pointer', borderRadius: '4px' }}
             onMouseEnter={e => e.currentTarget.style.backgroundColor = 'var(--bg-muted)'} onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>新建空白分支</div>
-          <div data-testid="menu-delete" onClick={() => deleteNode(contextMenu.nodeId)} style={{ padding: '8px 12px', fontSize: '13px', color: 'var(--danger-text)', cursor: 'pointer', borderRadius: '4px' }}
+          <div data-testid="menu-delete" onClick={() => askDeleteNode(contextMenu.nodeId)} style={{ padding: '8px 12px', fontSize: '13px', color: 'var(--danger-text)', cursor: 'pointer', borderRadius: '4px' }}
             onMouseEnter={e => e.target.style.backgroundColor = 'var(--danger-bg)'} onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}>删除</div>
         </div>
       )}
@@ -4097,6 +4255,77 @@ function applySavedState(saved) {
         </div>
       )}
 
+      {/* 删除大纲节点（整棵子树）前的确认弹窗 */}
+      {deleteNodeConfirm && (
+        <div data-testid="delete-node-dialog" onClick={() => setDeleteNodeConfirm(null)}
+          style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4000 }}>
+          <div onClick={e => e.stopPropagation()}
+            style={{ backgroundColor: 'var(--bg-card)', borderRadius: '12px', padding: '24px', width: '400px', maxWidth: '92vw', boxShadow: '0 10px 30px rgba(0,0,0,0.2)' }}>
+            <h3 style={{ fontSize: '16px', fontWeight: 'bold', color: 'var(--text-strong)', marginBottom: '10px', lineHeight: '1.5' }}>
+              删除节点「{deleteNodeConfirm.name}」？
+            </h3>
+            <p style={{ fontSize: '13px', color: 'var(--text-soft)', marginBottom: '14px', lineHeight: '1.7' }}>
+              {deleteNodeConfirm.childCount > 0
+                ? `这个节点连同下面 ${deleteNodeConfirm.childCount} 个子节点（共 ${deleteNodeConfirm.nodeCount} 个节点）会一起移除`
+                : '这个节点会从大纲里移除'}
+              {deleteNodeConfirm.msgCount > 0 ? `，其中的 ${deleteNodeConfirm.msgCount} 条聊天记录也会一并删除` : ''}
+              ，打开的标签页会同时关闭，删除后无法恢复。
+            </p>
+            <div data-testid="delete-node-summary"
+              style={{ padding: '10px 12px', marginBottom: '18px', borderRadius: '8px', backgroundColor: 'var(--bg-subtle)', border: '1px solid var(--border)', color: 'var(--text-body)', fontSize: '12px', lineHeight: '1.8' }}>
+              <div>{deleteNodeConfirm.nodeCount} 个节点 · {deleteNodeConfirm.msgCount} 条聊天记录</div>
+              {deleteNodeConfirm.childCount > 0 && (
+                <div style={{ color: 'var(--text-muted)' }}>
+                  包含：{deleteNodeConfirm.childNames.join('、')}
+                  {deleteNodeConfirm.childCount > deleteNodeConfirm.childNames.length ? ` 等 ${deleteNodeConfirm.childCount} 个` : ''}
+                </div>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+              <button data-testid="delete-node-cancel" onClick={() => setDeleteNodeConfirm(null)}
+                style={{ padding: '8px 16px', borderRadius: '8px', border: '1px solid var(--border-strong)', backgroundColor: 'var(--bg-card)', color: 'var(--text-body)', fontSize: '13px', cursor: 'pointer' }}>
+                取消
+              </button>
+              <button data-testid="delete-node-confirm"
+                onClick={() => { const target = deleteNodeConfirm; setDeleteNodeConfirm(null); deleteNode(target.id) }}
+                style={{ padding: '8px 16px', borderRadius: '8px', border: 'none', backgroundColor: '#dc2626', color: 'white', fontSize: '13px', fontWeight: '500', cursor: 'pointer' }}>
+                删除节点
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 删除聊天记录前的确认弹窗 */}
+      {deleteConfirm && (
+        <div data-testid="delete-dialog" onClick={() => setDeleteConfirm(null)}
+          style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4000 }}>
+          <div onClick={e => e.stopPropagation()}
+            style={{ backgroundColor: 'var(--bg-card)', borderRadius: '12px', padding: '24px', width: '380px', maxWidth: '92vw', boxShadow: '0 10px 30px rgba(0,0,0,0.2)' }}>
+            <h3 style={{ fontSize: '16px', fontWeight: 'bold', color: 'var(--text-strong)', marginBottom: '10px' }}>删除这条聊天记录？</h3>
+            <p style={{ fontSize: '13px', color: 'var(--text-soft)', marginBottom: '14px', lineHeight: '1.7' }}>
+              {deleteConfirm.role === 'user' ? '这条提问' : '这条回答'}会从对话里移除，挂在上面的高亮标记也会一起清除，删除后无法恢复。
+            </p>
+            <div data-testid="delete-preview"
+              style={{ padding: '10px 12px', marginBottom: '18px', borderRadius: '8px', backgroundColor: 'var(--bg-subtle)', border: '1px solid var(--border)', color: 'var(--text-body)', fontSize: '12px', lineHeight: '1.7', maxHeight: '96px', overflow: 'hidden' }}>
+              {deleteConfirm.preview || '（空消息）'}
+              {deleteConfirm.attachment ? <span style={{ color: 'var(--text-muted)' }}> · 附件 {deleteConfirm.attachment}</span> : null}
+            </div>
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+              <button data-testid="delete-cancel" onClick={() => setDeleteConfirm(null)}
+                style={{ padding: '8px 16px', borderRadius: '8px', border: '1px solid var(--border-strong)', backgroundColor: 'var(--bg-card)', color: 'var(--text-body)', fontSize: '13px', cursor: 'pointer' }}>
+                取消
+              </button>
+              <button data-testid="delete-confirm"
+                onClick={() => { const target = deleteConfirm; setDeleteConfirm(null); deleteMessage(target.tabId, target.index) }}
+                style={{ padding: '8px 16px', borderRadius: '8px', border: 'none', backgroundColor: '#dc2626', color: 'white', fontSize: '13px', fontWeight: '500', cursor: 'pointer' }}>
+                删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 查重弹窗 */}
       {dupDialog && (
         <div data-testid="dup-dialog" onClick={() => setDupDialog(null)} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4000 }}>
@@ -4154,26 +4383,70 @@ function applySavedState(saved) {
                 <span data-testid="graph-close" onClick={() => setGraph(g => ({ ...g, open: false }))} style={{ cursor: 'pointer', color: 'var(--text-muted)', fontSize: '18px' }}>×</span>
               </div>
             </div>
+            <div style={{ display: 'flex', gap: '0', padding: '0 20px', borderBottom: '1px solid var(--border)' }}>
+              <button type="button" data-testid="graph-view-chart" data-active={graph.tab === 'chart' ? 'true' : 'false'} onClick={() => setGraph(g => ({ ...g, tab: 'chart' }))}
+                style={{ padding: '9px 14px', border: 'none', borderBottom: graph.tab === 'chart' ? '2px solid var(--purple-text)' : '2px solid transparent', background: 'transparent', color: graph.tab === 'chart' ? 'var(--purple-text)' : 'var(--text-secondary)', fontSize: '13px', fontWeight: graph.tab === 'chart' ? 600 : 400, cursor: 'pointer' }}>
+                知识图谱
+              </button>
+              <button type="button" data-testid="graph-view-terms" data-active={graph.tab === 'terms' ? 'true' : 'false'} onClick={() => setGraph(g => ({ ...g, tab: 'terms' }))}
+                style={{ padding: '9px 14px', border: 'none', borderBottom: graph.tab === 'terms' ? '2px solid var(--purple-text)' : '2px solid transparent', background: 'transparent', color: graph.tab === 'terms' ? 'var(--purple-text)' : 'var(--text-secondary)', fontSize: '13px', fontWeight: graph.tab === 'terms' ? 600 : 400, cursor: 'pointer' }}>
+                选词表（{(graph.terms || []).filter(Boolean).length}）
+              </button>
+            </div>
             <div style={{ padding: '16px 20px 20px', overflowY: 'auto', flex: 1 }}>
               {graph.notice && !graph.loading && (
                 <div data-testid="graph-notice" style={{ marginBottom: '10px', padding: '8px 12px', borderRadius: '8px', background: 'var(--purple-bg)', color: 'var(--purple-text)', fontSize: '12px' }}>
                   {graph.notice}
                 </div>
               )}
-              {graph.loading && (
-                <div style={{ color: 'var(--text-secondary)', fontSize: '13px', padding: '24px 0' }}>
-                  ⏳ 正在梳理学科层级…{graph.received ? `已接收 ${graph.received} 字` : ''}
-                </div>
-              )}
               {graph.error && <div style={{ color: 'var(--danger-text)', fontSize: '13px' }}>❌ {graph.error}</div>}
-              {graph.tree && <KnowledgeGraph key={graphViewKey} tree={graph.tree} floaters={graph.floaters} relations={graph.relations} view={graph.view} onViewChange={commitGraphView} />}
-              {!graph.loading && !graph.error && !graph.tree && graph.text && (
-                <div>
-                  <div data-testid="graph-fallback" style={{ padding: '10px 12px', backgroundColor: 'var(--warn-bg)', border: '1px solid var(--warn-border)', color: 'var(--warn-strong)', borderRadius: '8px', fontSize: '12px', marginBottom: '14px', lineHeight: 1.7 }}>
-                    模型没有按「层级结构」返回，已降级为文本。重新生成一次通常就好了。
+              {graph.tab === 'terms' ? (
+                <div data-testid="graph-term-table">
+                  <div style={{ display: 'grid', gridTemplateColumns: '36px 1fr 64px', gap: '8px', padding: '0 8px 8px', fontSize: '11px', color: 'var(--text-muted)' }}>
+                    <span>#</span><span>词（点一下直接改）</span><span style={{ textAlign: 'right' }}>操作</span>
                   </div>
-                  <MarkdownView text={graph.text} highlights={[]} onTermClick={() => {}} />
+                  {(graph.terms || []).map((term, i) => (
+                    <div key={i} data-testid="graph-term-row" style={{ display: 'grid', gridTemplateColumns: '36px 1fr 64px', gap: '8px', alignItems: 'center', padding: '4px 8px', borderTop: '1px solid var(--border)' }}>
+                      <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{i + 1}</span>
+                      <input data-testid="graph-term-input" value={term} onChange={e => setGraphTerms(list => list.map((t, idx) => idx === i ? e.target.value : t))}
+                        style={{ width: '100%', padding: '5px 8px', border: '1px solid var(--border)', borderRadius: '6px', background: 'var(--bg-card)', color: 'var(--text-body)', fontSize: '13px' }} />
+                      <button type="button" data-testid="graph-term-remove" onClick={() => setGraphTerms(list => list.filter((_, idx) => idx !== i))}
+                        style={{ border: 'none', background: 'transparent', color: 'var(--danger-text)', fontSize: '12px', cursor: 'pointer' }}>删除</button>
+                    </div>
+                  ))}
+                  <button type="button" data-testid="graph-term-add" onClick={() => setGraphTerms(list => [...list, ''])}
+                    style={{ marginTop: '10px', fontSize: '12px' }}>＋ 添加一行</button>
+                  <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+                    <button type="button" data-testid="graph-term-reset" onClick={resetGraphTerms}
+                      style={{ border: '1px solid var(--border)', background: 'var(--bg-card)', color: 'var(--text-soft)', fontSize: '12px', padding: '5px 12px', borderRadius: '6px', cursor: 'pointer' }}>
+                      恢复默认
+                    </button>
+                    <button type="button" data-testid="graph-apply-terms" onClick={() => generateGraph(true)}
+                      style={{ border: '1px solid var(--purple-text)', background: 'var(--purple-text)', color: 'white', fontSize: '12px', padding: '6px 14px', borderRadius: '6px', cursor: 'pointer' }}>
+                      按此生成 →
+                    </button>
+                  </div>
+                  <div style={{ marginTop: '10px', fontSize: '11px', color: 'var(--text-muted)', lineHeight: 1.7 }}>
+                    这里的改动只影响这张图，不会改左侧大纲；改完点「按此生成」才重新出图。
+                  </div>
                 </div>
+              ) : (
+                <>
+                  {graph.loading && (
+                    <div style={{ color: 'var(--text-secondary)', fontSize: '13px', padding: '24px 0' }}>
+                      ⏳ 正在梳理学科层级…{graph.received ? `已接收 ${graph.received} 字` : ''}
+                    </div>
+                  )}
+                  {graph.tree && <KnowledgeGraph key={graphViewKey} tree={graph.tree} floaters={graph.floaters} relations={graph.relations} view={graph.view} onViewChange={commitGraphView} />}
+                  {!graph.loading && !graph.error && !graph.tree && graph.text && (
+                    <div>
+                      <div data-testid="graph-fallback" style={{ padding: '10px 12px', backgroundColor: 'var(--warn-bg)', border: '1px solid var(--warn-border)', color: 'var(--warn-strong)', borderRadius: '8px', fontSize: '12px', marginBottom: '14px', lineHeight: 1.7 }}>
+                        模型没有按「层级结构」返回，已降级为文本。重新生成一次通常就好了。
+                      </div>
+                      <MarkdownView text={graph.text} highlights={[]} onTermClick={() => {}} />
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -4440,20 +4713,25 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
   const docRef = useRef(null)
   const taRef = useRef(null)
   const messagesRef = useRef(null)
+  const docReaderRef = useRef(null)
 
   // 搜索命中：让命中的那一行落在消息区上方三分之一处（长回答里命中词通常在中间，所以按词定位，不按消息顶部）
+  // 文档置顶后阅读区不在消息滚动的容器里，命中文档正文时改为滚动阅读区自己
   useEffect(() => {
     if (!focusMsgId) return
     let raf = 0
     let tries = 0
     const tick = () => {
       const c = messagesRef.current
-      const el = c && c.querySelector(`[data-msg-id="${CSS.escape(String(focusMsgId))}"]`)
-      if (c && el) {
-        const cr = c.getBoundingClientRect()
+      const reader = docReaderRef.current
+      const sel = `[data-msg-id="${CSS.escape(String(focusMsgId))}"]`
+      const el = (c && c.querySelector(sel)) || (reader && reader.querySelector(sel))
+      const scroller = el && reader && reader.contains(el) ? reader : c
+      if (scroller && el) {
+        const cr = scroller.getBoundingClientRect()
         const hit = findKeywordRect(el, focusKeyword)
         const top = hit ? hit.top : el.getBoundingClientRect().top
-        c.scrollTop += (top - cr.top) - Math.round(c.clientHeight / 3)
+        scroller.scrollTop += (top - cr.top) - Math.round(scroller.clientHeight / 3)
         return
       }
       if (tries++ < 20) raf = requestAnimationFrame(tick)
@@ -4556,14 +4834,19 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
         {canClose && <span className="pane-close" data-testid="pane-close" onClick={onClose} style={{ cursor: 'pointer', color: 'var(--text-muted)', fontSize: '16px', padding: '0 4px' }} title="关闭分屏">×</span>}
       </div>
 
-      {/* 消息区 */}
-      <div ref={messagesRef} key={pane.tabId || 'empty'} data-testid="messages" style={{ flex: 1, padding: '16px', overflowY: 'auto' }}>
-        {doc && (
+      {/* 文档置顶栏：像聊天置顶一样常驻在消息区上方，对话滚到哪儿都能直接展开或收起 */}
+      {doc && (
+        <div data-testid="doc-dock" data-open={doc.open ? '1' : '0'}
+          style={{
+            flexShrink: 0, padding: '12px 16px', borderBottom: '1px solid var(--border)',
+            backgroundColor: isActive ? 'var(--bg-card)' : 'var(--bg-subtle)',
+          }}>
           <div data-testid="doc-card" data-open={doc.open ? '1' : '0'} data-doc-name={doc.name}
             onClick={() => onDocToggle && onDocToggle(pane.tabId, !doc.open)}
-            title={doc.open ? '点击收起文档' : '点击在对话里展开阅读'}
+            title={doc.open ? '点击收起文档' : '点击展开阅读'}
             style={{
-              display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px',
+              display: 'flex', alignItems: 'center', gap: '10px',
+              marginBottom: doc.open && !doc.lost ? '10px' : 0,
               padding: '10px 12px', borderRadius: '10px', backgroundColor: 'var(--warn-bg)',
               border: '1px solid var(--warn-border)', cursor: 'pointer',
             }}>
@@ -4581,20 +4864,24 @@ function PaneView({ pane, paneStyle, canClose, isActive, onFocus, onClose, messa
               onClick={e => { e.stopPropagation(); onDocRemove && onDocRemove(pane.tabId) }}
               style={{ flexShrink: 0, color: 'var(--warn-text)', padding: '0 4px', fontSize: '14px' }}>×</span>
           </div>
-        )}
-        {doc && doc.open && !doc.lost && (
-          <div data-testid="doc-reader" data-msg-id={`doc-${doc.id}`} data-node-id={pane.tabId}
-            className="doc-reader"
-            style={{
-              marginBottom: '18px', padding: '22px 26px', borderRadius: '10px',
-              backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)',
-              maxHeight: 'min(62vh, 720px)', overflowY: 'auto',
-            }}>
-            <MarkdownView text={doc.text}
-              highlights={(highlights || []).filter(h => h.msgId === `doc-${doc.id}` && (!h.nodeId || h.nodeId === pane.tabId))}
-              onTermClick={onTermClick} onTermContextMenu={onTermContextMenu} onTermDoubleClick={onTermDoubleClick} />
-          </div>
-        )}
+          {doc.open && !doc.lost && (
+            <div ref={docReaderRef} data-testid="doc-reader" data-msg-id={`doc-${doc.id}`} data-node-id={pane.tabId}
+              className="doc-reader"
+              style={{
+                padding: '22px 26px', borderRadius: '10px',
+                backgroundColor: 'var(--bg-card)', border: '1px solid var(--border)',
+                maxHeight: 'min(50vh, 600px)', overflowY: 'auto',
+              }}>
+              <MarkdownView text={doc.text}
+                highlights={(highlights || []).filter(h => h.msgId === `doc-${doc.id}` && (!h.nodeId || h.nodeId === pane.tabId))}
+                onTermClick={onTermClick} onTermContextMenu={onTermContextMenu} onTermDoubleClick={onTermDoubleClick} />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 消息区 */}
+      <div ref={messagesRef} key={pane.tabId || 'empty'} data-testid="messages" style={{ flex: 1, padding: '16px', overflowY: 'auto' }}>
         {!pane.tabId ? (
           <div style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: '14px', marginTop: '60px' }}>从左侧大纲选择节点</div>
         ) : messages.length === 0 ? (

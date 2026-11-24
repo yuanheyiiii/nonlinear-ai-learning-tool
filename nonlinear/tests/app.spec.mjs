@@ -251,7 +251,7 @@ function messageActionsState() {
   }
 }
 
-test('对话：删除按钮常显在文本下方，窄屏可见', { tag: ['@F-67'] }, async ({ page }) => {
+test('对话：删除先弹确认，按钮常显在文本下方，窄屏可见', { tag: ['@F-67'] }, async ({ page }) => {
   await seed(page, { state: messageActionsState() })
   await page.goto('/')
 
@@ -280,6 +280,22 @@ test('对话：删除按钮常显在文本下方，窄屏可见', { tag: ['@F-67
 
   await firstAiRow.getByTestId('msg-delete').click()
 
+  // 删除前先弹确认：弹窗里显示要删的内容，没确认之前不动聊天记录
+  const dialog = page.getByTestId('delete-dialog')
+  await expect(dialog).toBeVisible()
+  await expect(page.getByTestId('delete-preview')).toContainText('回答一')
+  await expect(page.getByTestId('msg-ai')).toHaveCount(2)
+
+  // 取消：弹窗关闭，记录原样保留
+  await page.getByTestId('delete-cancel').click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByTestId('msg-ai')).toHaveCount(2)
+
+  // 确认后才真正删除
+  await firstAiRow.getByTestId('msg-delete').click()
+  await page.getByTestId('delete-confirm').click()
+  await expect(dialog).toHaveCount(0)
+
   // 只删这一条：第二条回答与两条提问都不动
   await expect(page.getByTestId('msg-ai')).toHaveCount(1)
   await expect(page.getByTestId('msg-ai').locator('.markdown-body')).toHaveText('回答二')
@@ -290,9 +306,12 @@ test('对话：删除按钮常显在文本下方，窄屏可见', { tag: ['@F-67
   const saved = await page.evaluate(k => JSON.parse(localStorage.getItem(k)), STORAGE_KEY)
   expect(saved.highlights).toHaveLength(0)
 
-  // 用户消息同样可以删除
+  // 用户消息同样可以删除，同样要先确认
   const firstUserRow = page.getByTestId('msg-user').first().locator('..')
   await firstUserRow.getByTestId('msg-delete').click()
+  await expect(dialog).toBeVisible()
+  await expect(page.getByTestId('delete-preview')).toContainText('问题一')
+  await page.getByTestId('delete-confirm').click()
   await expect(page.getByTestId('msg-user')).toHaveCount(1)
 
   // 刷新后删除结果仍在
@@ -417,16 +436,40 @@ test('分支：点击新词直接在大纲生成子节点，不弹查重窗', { 
 
 // ---------------------------------------------------------------- 大纲编辑
 
-test('大纲：右键菜单可以删除节点', { tag: ['@F-08'] }, async ({ page }) => {
+test('大纲：右键删除节点先弹确认，整棵子树与标签一起移除', { tag: ['@F-08'] }, async ({ page }) => {
   await seed(page)
   await page.goto('/')
-
+  await openDefaultTabs(page)
   await expect(page.getByTestId('outline-node')).toHaveCount(5)
-  await node(page, '采集函数').click({ button: 'right' })
+
+  await node(page, '贝叶斯优化').click({ button: 'right' })
   await page.getByTestId('menu-delete').click()
 
-  await expect(page.getByTestId('outline-node')).toHaveCount(4)
+  // 先确认：弹窗说清这棵子树有多大，未确认前不动大纲和标签
+  const dialog = page.getByTestId('delete-node-dialog')
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('贝叶斯优化')
+  const summary = page.getByTestId('delete-node-summary')
+  await expect(dialog).toContainText('3 个子节点')
+  await expect(summary).toContainText('4 个节点')
+  await expect(summary).toContainText('2 条聊天记录')
+  await expect(page.getByTestId('outline-node')).toHaveCount(5)
+  await expect(page.getByTestId('tab')).toHaveCount(2)
+
+  // 取消：节点和标签都原样保留
+  await page.getByTestId('delete-node-cancel').click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByTestId('outline-node')).toHaveCount(5)
+  await expect(page.getByTestId('tab')).toHaveCount(2)
+
+  // 确认后才删除整棵子树；子节点的标签也不能留下空壳
+  await node(page, '贝叶斯优化').click({ button: 'right' })
+  await page.getByTestId('menu-delete').click()
+  await page.getByTestId('delete-node-confirm').click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByTestId('outline-node')).toHaveCount(1)
   await expect(page.getByTestId('outline')).not.toContainText('采集函数')
+  await expect(page.getByTestId('tab')).toHaveCount(0)
 })
 
 test('大纲：右键菜单可以重命名节点', { tag: ['@F-07'] }, async ({ page }) => {
@@ -736,6 +779,55 @@ test('渲染：区间波浪号不被误判为删除线，成对 ~~ 仍生效', {
   // 区间不应产生任何删除线，成对的 ~~ 仍然渲染
   await expect(body.locator('del')).toHaveCount(1)
   await expect(body.locator('del')).toHaveText('这条结论已过时')
+})
+
+test('渲染：数学公式用 KaTeX 排版，不再原样露出 $ 定界符', { tag: ['@F-69'] }, async ({ page }) => {
+  const state = {
+    version: 1,
+    outline: [{
+      id: 'math', name: '公式', children: [],
+      messages: [{
+        role: 'ai',
+        text: [
+          '行内公式 $a^2+b^2=c^2$ 应该排出来。',
+          '$$A = PDP^{-1}, \\qquad D = \\operatorname{diag}(\\lambda_1,\\dots,\\lambda_n)$$',
+          '方括号写法 \\[ \\sum_{k=1}^{n} k = \\frac{n(n+1)}{2} \\] 也要认。',
+          '写错的 $\\undefinedcmd{x}$ 只在这一处标红，不影响整段渲染。',
+          '代码块里的示例保持原样：\n\n```latex\n$$x$$\n```',
+        ].join('\n\n'),
+      }],
+    }],
+    openTabs: ['math'],
+    panes: [{ id: 'pane-1', tabId: 'math' }],
+    activePaneId: 'pane-1',
+    splitRatio: 50,
+    highlights: [],
+  }
+  await seed(page, { state })
+  await page.goto('/')
+
+  const body = page.getByTestId('msg-ai').first()
+  // 行内公式与两处块级公式都产出了 KaTeX 结构（单行 $$...$$ 也要按块级居中）
+  await expect(body.locator('.katex').first()).toBeVisible()
+  await expect(body.locator('.katex-display')).toHaveCount(2)
+  // 定界符与 LaTeX 源码不再出现在正文里
+  await expect(body).not.toContainText('$a^2+b^2=c^2$')
+  await expect(body).not.toContainText('\\operatorname{diag}')
+  await expect(body).not.toContainText('\\sum_{k=1}^{n}')
+  // 代码块不被当成公式改写
+  await expect(body.locator('pre')).toContainText('$$x$$')
+  // KaTeX 样式表确实加载了（字体名来自 katex.min.css）
+  const fontFamily = await body.locator('.katex').first().evaluate(el => getComputedStyle(el).fontFamily)
+  expect(fontFamily).toContain('KaTeX')
+  // 单条公式写错时不抛错、不白屏：这一处渲染成红字，后面的正文照常显示
+  const broken = body.locator('.katex').last()
+  await expect(broken).toContainText('undefinedcmd')
+  const brokenColor = await broken.evaluate(el => {
+    const colored = el.querySelector('[style*="color"]')
+    return colored ? getComputedStyle(colored).color : ''
+  })
+  expect(brokenColor).toBe('rgb(220, 38, 38)')
+  await expect(body).toContainText('不影响整段渲染')
 })
 
 test('请求失败：显示错误气泡并区分原因', { tag: ['@F-24'] }, async ({ page }) => {
@@ -2236,6 +2328,173 @@ test('图谱范围：只按当前这一枝生成，别的主题不混进来', { 
   expect(requests.length).toBe(2)
 })
 
+/** F-70 用：点云图默认 4 个词，词表增删改后按新词表出图 */
+function graphTermsState() {
+  return graphState([
+    {
+      id: 'bayes', name: '贝叶斯优化', messages: [], children: [
+        { id: 'gp', name: '高斯过程', messages: [], children: [] },
+        { id: 'acq', name: '采集函数', messages: [], children: [] },
+        { id: 'sur', name: '代理函数', messages: [], children: [] },
+      ],
+    },
+  ])
+}
+
+function graphTreePayload(labels) {
+  return {
+    root: {
+      label: labels[0], note: '最概括的概念。',
+      children: labels.slice(1).map(label => ({ label, note: `${label}的说明。` })),
+    },
+  }
+}
+
+test('图谱：选词表可增删改并按此生成，加词改词不写回大纲', { tag: ['@F-70'] }, async ({ page }) => {
+  const requests = []
+  await seed(page, { state: graphTermsState() })
+  let turn = 0
+  await page.route('**/api/chat', async route => {
+    let body
+    try { body = route.request().postDataJSON() } catch {}
+    if (body) requests.push(body)
+    turn += 1
+    // 第一次出原词表；第二次按改后的词表出，含手加的「马氏距离」和改名的「GP」
+    const labels = turn === 1
+      ? ['贝叶斯优化', '高斯过程', '采集函数', '代理函数']
+      : ['贝叶斯优化', 'GP', '马氏距离']
+    await route.fulfill({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: `data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(graphTreePayload(labels)) } }] })}\n\ndata: [DONE]\n\n`,
+    })
+  })
+  await page.goto('/')
+
+  // 点侧栏直接出图，默认停在图谱视图，词表默认来自这一枝的大纲名词
+  await page.getByTestId('generate-graph').click()
+  await expect(page.getByTestId('graph-canvas')).toBeVisible()
+  await expect(page.getByTestId('graph-view-chart')).toHaveAttribute('data-active', 'true')
+  await expect(page.getByTestId('graph-node')).toHaveCount(4)
+  expect(requests.length).toBe(1)
+  expect(requests[0].messages.at(-1).content).toContain('高斯过程')
+
+  // 切到词表视图：图谱不在，表格列出 4 个词，图谱节点暂时看不见
+  await page.getByTestId('graph-view-terms').click()
+  await expect(page.getByTestId('graph-view-terms')).toHaveAttribute('data-active', 'true')
+  await expect(page.getByTestId('graph-term-table')).toBeVisible()
+  await expect(page.getByTestId('graph-canvas')).toHaveCount(0)
+  await expect(page.getByTestId('graph-term-row')).toHaveCount(4)
+  await expect(page.locator('[data-testid="graph-term-input"]').nth(1)).toHaveValue('高斯过程')
+
+  // 改一个词、删一行、加一行；编辑过程不发请求
+  await page.locator('[data-testid="graph-term-input"]').nth(1).fill('GP')
+  await page.getByTestId('graph-term-remove').nth(2).click()
+  await page.getByTestId('graph-term-add').click()
+  await page.locator('[data-testid="graph-term-input"]').last().fill('马氏距离')
+  await expect(page.getByTestId('graph-term-row')).toHaveCount(4)
+  expect(requests.length).toBe(1)
+
+  // 按此生成：按新词表请求，出图后自动切回图谱视图
+  await page.getByTestId('graph-apply-terms').click()
+  await expect(page.getByTestId('graph-view-chart')).toHaveAttribute('data-active', 'true')
+  await expect(page.getByTestId('graph-canvas')).toBeVisible()
+  await expect(page.locator('[data-testid="graph-node"][data-label="GP"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="graph-node"][data-label="马氏距离"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="graph-node"][data-label="代理函数"]')).toHaveCount(0)
+  expect(requests.length).toBe(2)
+  const sent = requests[1].messages.at(-1).content
+  expect(sent).toContain('GP')
+  expect(sent).toContain('马氏距离')
+  expect(sent).not.toContain('采集函数')
+
+  // 加词改词不写回大纲
+  await page.getByTestId('graph-close').click()
+  await expect(node(page, 'GP')).toHaveCount(0)
+  await expect(node(page, '马氏距离')).toHaveCount(0)
+  await expect(node(page, '高斯过程')).toHaveCount(1)
+})
+
+test('图谱：词表按范围存档，变化后不沿用旧图，可恢复默认', { tag: ['@F-70'] }, async ({ page }) => {
+  const requests = []
+  await seed(page, { state: graphTermsState() })
+  let turn = 0
+  await page.route('**/api/chat', async route => {
+    let body
+    try { body = route.request().postDataJSON() } catch {}
+    if (body) requests.push(body)
+    turn += 1
+    const labels = turn === 1
+      ? ['贝叶斯优化', '高斯过程', '采集函数', '代理函数']
+      : ['贝叶斯优化', '高斯过程', '马氏距离']
+    await route.fulfill({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: `data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(graphTreePayload(labels)) } }] })}\n\ndata: [DONE]\n\n`,
+    })
+  })
+  await page.goto('/')
+  await page.getByTestId('generate-graph').click()
+  await expect(page.getByTestId('graph-node')).toHaveCount(4)
+  expect(requests.length).toBe(1)
+
+  // 改词表 → 词表变了，再点侧栏生成不能沿用旧图，要按新词表重跑
+  await page.getByTestId('graph-view-terms').click()
+  await page.locator('[data-testid="graph-term-input"]').last().fill('马氏距离')
+  await page.getByTestId('graph-close').click()
+  await page.getByTestId('generate-graph').click()
+  await expect(page.locator('[data-testid="graph-node"][data-label="马氏距离"]')).toHaveCount(1)
+  expect(requests.length).toBe(2)
+
+  // 等存档落盘（写盘有 400ms 节流），再刷新
+  await expect.poll(async () => page.evaluate(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('nonlinear-outline-v1') || '{}')
+      return saved.graph?.termSets?.bayes?.includes('马氏距离') ? 'saved' : ''
+    } catch { return '' }
+  })).toBe('saved')
+
+  // 刷新后词表还在，图也按上次的词表直接打开，不再请求
+  await page.reload()
+  await page.getByTestId('generate-graph').click()
+  await expect(page.locator('[data-testid="graph-node"][data-label="马氏距离"]')).toHaveCount(1)
+  await expect(page.getByTestId('graph-notice')).toContainText('沿用上次')
+  await page.getByTestId('graph-view-terms').click()
+  await expect(page.locator('[data-testid="graph-term-input"]').last()).toHaveValue('马氏距离')
+
+  // 恢复默认：回到这一枝大纲里现有的名词
+  await page.getByTestId('graph-term-reset').click()
+  await expect(page.locator('[data-testid="graph-term-input"]').last()).toHaveValue('代理函数')
+  expect(requests.length).toBe(2)
+})
+
+test('图谱：选词表不足 3 个词时按此生成不发请求', { tag: ['@F-70'] }, async ({ page }) => {
+  await seed(page, { state: graphTermsState() })
+  const requests = []
+  await page.route('**/api/chat', async route => {
+    let body
+    try { body = route.request().postDataJSON() } catch {}
+    if (body) requests.push(body)
+    await route.fulfill({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: `data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(graphTreePayload(['贝叶斯优化', '高斯过程', '采集函数', '代理函数'])) } }] })}\n\ndata: [DONE]\n\n`,
+    })
+  })
+  await page.goto('/')
+  await page.getByTestId('generate-graph').click()
+  await expect(page.getByTestId('graph-node')).toHaveCount(4)
+
+  await page.getByTestId('graph-view-terms').click()
+  await page.getByTestId('graph-term-remove').nth(0).click()
+  await page.getByTestId('graph-term-remove').nth(0).click()
+  await expect(page.getByTestId('graph-term-row')).toHaveCount(2)
+  await page.getByTestId('graph-apply-terms').click()
+  await expect(page.getByTestId('graph-notice')).toContainText('至少要有 3 个')
+  await expect(page.getByTestId('graph-view-terms')).toHaveAttribute('data-active', 'true')
+  expect(requests.length).toBe(1)
+})
+
 // ---------------------------------------------------------------- 支线记忆
 
 test('对话：子节点提问带上整条支线的父节点记忆', { tag: ['@F-53'] }, async ({ page }) => {
@@ -2609,8 +2868,10 @@ test('大纲：节点右侧的 ⋯ 按钮打开操作菜单', { tag: ['@F-58'] }
   // 点 ⋯ 只开菜单，不切换当前标签
   await expect(page.getByTestId('pane-title')).toContainText('根话题')
 
-  // 菜单作用于这一行的节点
+  // 菜单作用于这一行的节点；删除同样要先确认
   await page.getByTestId('menu-delete').click()
+  await expect(page.getByTestId('delete-node-dialog')).toBeVisible()
+  await page.getByTestId('delete-node-confirm').click()
   await expect(node(page, '另一个话题')).toHaveCount(0)
   await expect(node(page, '根话题')).toHaveCount(1)
 
@@ -2967,7 +3228,7 @@ test('公网部署：接口地址被限制在白名单与 https', { tag: ['@F-62
 
 // ---------------------------------------------------------------- 文档阅读
 
-test('文档：导入后在对话流顶部出现卡片，且不发给模型', { tag: ['@F-64'] }, async ({ page }) => {
+test('文档：导入后在对话区顶部出现卡片，且不发给模型', { tag: ['@F-64'] }, async ({ page }) => {
   await seed(page, { state: graphState([{ id: 'attn', name: '注意力机制', messages: [], children: [] }], 'attn') })
   const requests = await mockChat(page)
   await page.goto('/')
@@ -3002,8 +3263,13 @@ test('文档：欢迎页导入会自动新建根节点', { tag: ['@F-64'] }, asy
   await expect(page.getByTestId('doc-reader')).not.toContainText('__bad')
 })
 
-test('文档：点开卡片在对话流内展开阅读，刷新后仍在', { tag: ['@F-65'] }, async ({ page }) => {
-  await seed(page, { state: graphState([{ id: 'attn', name: '注意力机制', messages: [], children: [] }], 'attn') })
+test('文档：点开卡片在置顶栏展开阅读，不随对话滚走，刷新后仍在', { tag: ['@F-65'] }, async ({ page }) => {
+  // 先造一段长对话，才有「对话已经翻到下面」的场景
+  const longMessages = Array.from({ length: 30 }, (_, i) => ({
+    role: i % 2 ? 'ai' : 'user',
+    text: `第 ${i + 1} 条消息：${'注意力机制的细节。'.repeat(8)}`,
+  }))
+  await seed(page, { state: graphState([{ id: 'attn', name: '注意力机制', messages: longMessages, children: [] }], 'attn') })
   await page.goto('/')
 
   await page.getByTestId('doc-file-input').setInputFiles('tests/fixtures/article.md')
@@ -3016,11 +3282,22 @@ test('文档：点开卡片在对话流内展开阅读，刷新后仍在', { tag
   await expect(reader).toContainText('自注意力')
   await expect(reader.locator('h1')).toContainText('注意力的机制')
 
+  // 像聊天置顶栏：对话滚到底，卡片仍固定在原处、随时能点开
+  const card = page.getByTestId('doc-card')
+  const cardBefore = await card.boundingBox()
+  const messages = page.getByTestId('messages')
+  await messages.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await expect.poll(() => messages.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+  const cardAfter = await card.boundingBox()
+  expect(Math.abs(cardAfter.y - cardBefore.y)).toBeLessThan(1)
+  await expect(card).toBeVisible()
+  await expect(reader).toBeVisible()
+
   // 刷新后卡片与展开状态都还在
   // 收起再展开，状态跟着走
-  await page.getByTestId('doc-card').click()
+  await card.click()
   await expect(reader).toHaveCount(0)
-  await page.getByTestId('doc-card').click()
+  await card.click()
   await expect(reader).toBeVisible()
 
   // 存档是 400ms 防抖写入，刷新前等它落盘（这里没有 UI 信号可等）
