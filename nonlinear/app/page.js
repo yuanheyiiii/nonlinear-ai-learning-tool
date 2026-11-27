@@ -1200,6 +1200,25 @@ function normalizeTermList(raw) {
   return out
 }
 
+/** 尾部括号注释或副本序号（「代理模型（1）」）算同一个词，优先保留不带括号的写法 */
+function dedupeTermList(raw) {
+  const groups = new Map()
+  for (const term of Array.isArray(raw) ? raw : []) {
+    const name = String(term ?? '').trim()
+    if (!name) continue
+    const key = normalizeTerm(name, true)
+    const bare = !/[（(][^）)]{0,16}[）)]$/.test(name)
+    const found = groups.get(key)
+    if (!found) {
+      groups.set(key, { name, bare })
+    } else if (bare && !found.bare) {
+      found.name = name
+      found.bare = true
+    }
+  }
+  return [...groups.values()].map(item => item.name)
+}
+
 /** 各范围各存一份词表；存档里坏掉的范围直接丢掉 */
 function normalizeTermsByScope(raw) {
   if (!raw || typeof raw !== 'object') return {}
@@ -1235,6 +1254,36 @@ function keepOutlineTerms(root, index) {
   if (!top.length) return null
   if (top.length === 1) return top[0]
   return { id: 'root', label: '知识框架', note: '', children: top }
+}
+
+/** 图谱里同一个概念只画一次：重复节点（含副本序号）的子节点上提到保留节点 */
+function dedupeGraphTree(root) {
+  const mainByKey = new Map()
+  function walk(node) {
+    const key = normalizeTerm(node.label, true)
+    // 处理子节点前先看保留节点是否已在别处出现：若主节点就在当前子树里，要把它上提，
+    // 否则删掉重复节点时会连主节点一起丢掉（代理模型 → 代理模型（1）就是这种情况）
+    const mainElsewhere = mainByKey.has(key)
+    const children = []
+    for (const child of node.children || []) {
+      const kept = walk(child)
+      if (kept) children.push(kept)
+    }
+    const main = mainByKey.get(key)
+    if (main && main !== node) {
+      for (const child of children) {
+        if (child === main) continue
+        const childKey = normalizeTerm(child.label, true)
+        if (main.children.some(c => normalizeTerm(c.label, true) === childKey)) continue
+        main.children.push(child)
+      }
+      return mainElsewhere ? null : main
+    }
+    mainByKey.set(key, node)
+    node.children = children
+    return node
+  }
+  return walk(root)
 }
 
 /** 数一棵子树里有多少个后代，折叠标记上的 +N 用它 */
@@ -1900,7 +1949,10 @@ function parseGraphPayload(raw, termIndex = null) {
   // 再按大纲名词白名单过一遍：模型补的上位概念直接删，子节点上提
   const kept = keepOutlineTerms(split.tree, termIndex)
   if (!kept) return null
-  const capped = capTree(kept)
+  // 「代理模型」和「代理模型（1）」是同一个概念，图上只留一个节点
+  const deduped = dedupeGraphTree(kept)
+  if (!deduped) return null
+  const capped = capTree(deduped)
   if (!capped) return null
   const layout = layoutTree(capped.tree, split.floaters)
   if (!layout) return null
@@ -3552,7 +3604,7 @@ function applySavedState(saved) {
     const scopeTerm = scope.key === 'all' ? '' : scope.label
     // 词表：优先用这一范围上次编辑过的，没有就用这一枝大纲里的名词
     const fallbackTerms = Array.from(collectAllNames(scope.nodes)).filter(Boolean)
-    const terms = normalizeTermList(graph.termSets?.[scope.key]?.length ? graph.termSets[scope.key] : fallbackTerms)
+    const terms = dedupeTermList(normalizeTermList(graph.termSets?.[scope.key]?.length ? graph.termSets[scope.key] : fallbackTerms))
     const nextTermSets = { ...(graph.termSets || {}), [scope.key]: terms }
     // 少于 3 个名词画不出层级（解析层也要求至少 3 个节点），先提示别白花一次 token
     if (terms.length < 3) {

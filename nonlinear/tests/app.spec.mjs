@@ -1391,6 +1391,58 @@ test('知识图谱：模型只改写括号注释时仍认得出大纲名词', { 
   await expect(page.getByTestId('graph-node')).toHaveCount(3)
 })
 
+test('知识图谱：代理模型与副本序号自动合并成一个节点', { tag: ['@F-29'] }, async ({ page }) => {
+  const requests = []
+  await seed(page, {
+    state: graphState([
+      { id: '1', name: '贝叶斯优化是什么？', messages: [], children: [
+        { id: '2', name: '代理模型', messages: [], children: [] },
+        { id: '3', name: '代理模型（1）', messages: [], children: [] },
+        { id: '4', name: '采集函数', messages: [], children: [] },
+      ] },
+    ]),
+  })
+  await page.route('**/api/chat', async route => {
+    let body
+    try { body = route.request().postDataJSON() } catch {}
+    if (body) requests.push(body)
+    const payload = {
+      root: {
+        label: '贝叶斯优化是什么？', note: '在不确定目标上做全局优化。', children: [
+          { label: '代理模型', note: '对目标函数建模。', children: [
+            { label: '代理模型（1）', note: '同一概念的副本。' },
+          ] },
+          { label: '采集函数', note: '决定下一个采样点。' },
+        ],
+      },
+      relations: [
+        { from: '代理模型', to: '代理模型（1）', type: '相关', note: '重复概念，应随合并消失。' },
+        { from: '代理模型（1）', to: '采集函数', type: '前置', note: '合并后改指代理模型。' },
+      ],
+    }
+    await route.fulfill({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: `data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(payload) } }] })}\n\ndata: [DONE]\n\n`,
+    })
+  })
+  await page.goto('/')
+
+  await page.getByTestId('generate-graph').click()
+
+  // 发给模型的词表已经去掉副本序号
+  const sent = requests[0].messages.at(-1).content
+  expect(sent).toContain('代理模型')
+  expect(sent).not.toContain('代理模型（1）')
+
+  // 图上只剩一个「代理模型」，副本节点与它自己的关系消失
+  await expect(page.locator('[data-testid="graph-node"][data-label="代理模型"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="graph-node"][data-label="代理模型（1）"]')).toHaveCount(0)
+  await expect(page.getByTestId('graph-node')).toHaveCount(3)
+  await expect(page.getByTestId('graph-relation')).toHaveCount(1)
+  await expect(page.locator('[data-testid="graph-relation"][data-type="前置"]')).toHaveCount(1)
+})
+
 test('知识图谱：模型返回非结构化内容时降级为文本', { tag: ['@F-29'] }, async ({ page }) => {
   await seed(page)
   await mockChat(page, ['## 主题\n\n- **高斯过程** 属于贝叶斯优化。'])
