@@ -2328,6 +2328,39 @@ test('图谱范围：只按当前这一枝生成，别的主题不混进来', { 
   expect(requests.length).toBe(2)
 })
 
+test('图谱范围：模型漏掉当前主题时也要把主题画进图里', { tag: ['@F-52'] }, async ({ page }) => {
+  await seed(page, {
+    state: graphState([
+      {
+        id: 'bayes', name: '贝叶斯优化', messages: [], children: [
+          { id: 'gp', name: '高斯过程', messages: [], children: [] },
+          { id: 'sur', name: '代理函数', messages: [], children: [] },
+          { id: 'acq', name: '采集函数', messages: [], children: [] },
+        ],
+      },
+    ]),
+  })
+  // 模型自作主张把「代理函数」当根，漏掉了范围主题「贝叶斯优化」
+  await mockChat(page, [JSON.stringify({
+    root: {
+      label: '代理函数', note: '对目标函数建模的近似。', children: [
+        { label: '高斯过程', note: '给目标函数建先验。' },
+        { label: '采集函数', note: '决定下一个采样点。' },
+      ],
+    },
+  })])
+  await page.goto('/')
+
+  await page.getByTestId('generate-graph').click()
+
+  // 主题必须自己出现在图上，并顶替原根；原框架整体降为它的子树
+  await expect(page.locator('[data-testid="graph-node"][data-label="贝叶斯优化"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="graph-node"][data-label="贝叶斯优化"][data-depth="0"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="graph-node"][data-label="代理函数"][data-depth="1"]')).toHaveCount(1)
+  await expect(page.getByTestId('graph-node')).toHaveCount(4)
+  await expect(page.getByTestId('graph-modal')).toContainText('4 个节点 · 3 层')
+})
+
 /** F-70 用：点云图默认 4 个词，词表增删改后按新词表出图 */
 function graphTermsState() {
   return graphState([

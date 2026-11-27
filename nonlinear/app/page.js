@@ -1908,6 +1908,27 @@ function parseGraphPayload(raw, termIndex = null) {
   return { tree: capped.tree, floaters: split.floaters, count: capped.count, levels: layout.levels, relations }
 }
 
+/** 树里是否已经有这个词（模型偶尔会把当前主题整个漏掉） */
+function treeHasTerm(tree, label) {
+  if (!tree) return false
+  if (normalizeTerm(tree.label) === normalizeTerm(label)) return true
+  return (tree.children || []).some(child => treeHasTerm(child, label))
+}
+
+/** 范围主题兜底：漏了就顶成根，原框架整体降为它的子树，关系线引用的 id 不变 */
+function ensureScopeRoot(parsed, label) {
+  if (!parsed || !label || treeHasTerm(parsed.tree, label)) return parsed
+  const tree = {
+    id: 'scope-root',
+    label,
+    note: `围绕「${label}」整理出的知识框架。`,
+    children: [parsed.tree],
+  }
+  const layout = layoutTree(tree, parsed.floaters)
+  if (!layout) return parsed
+  return { ...parsed, tree, count: layout.items.length, levels: layout.levels }
+}
+
 /** 知识图谱画布：固定层级布局，节点和关系线都可以拖动，悬停高亮整条路径，点节点看解释 */
 function KnowledgeGraph({ tree, floaters = [], relations = [], view, onViewChange }) {
   const [hoverId, setHoverId] = useState(null)
@@ -3528,6 +3549,7 @@ function applySavedState(saved) {
     if (!apiKey) { setShowSettings(true); return }
     // 只按当前打开的这一枝生成，别的主题不混进来
     const scope = graphScopeFor(outline, panes.find(p => p.id === activePaneId)?.tabId)
+    const scopeTerm = scope.key === 'all' ? '' : scope.label
     // 词表：优先用这一范围上次编辑过的，没有就用这一枝大纲里的名词
     const fallbackTerms = Array.from(collectAllNames(scope.nodes)).filter(Boolean)
     const terms = normalizeTermList(graph.termSets?.[scope.key]?.length ? graph.termSets[scope.key] : fallbackTerms)
@@ -3580,7 +3602,7 @@ function applySavedState(saved) {
 {"root":{"label":"列表里最概括的名词","note":"一句话说明","children":[{"label":"列表里的名词","note":"一句话说明","children":[{"label":"列表里的名词","note":"一句话说明","children":[]}]}]},"relations":[{"from":"名词A","to":"名词B","type":"相关","note":"一句话说明"}]}
 
 要求：
-1. 按学科内在的上下位关系分层：领域 → 子领域 → 核心概念 → 具体方法/定理；不要沿用用户的学习顺序，也不要照抄大纲的父子关系；
+${scopeTerm && terms.includes(scopeTerm) ? `0. 本图主题是「${scopeTerm}」，它必须出现在框架里，优先作为根节点；\n` : ''}1. 按学科内在的上下位关系分层：领域 → 子领域 → 核心概念 → 具体方法/定理；不要沿用用户的学习顺序，也不要照抄大纲的父子关系；
 2. 只有一个根节点；3 到 4 层为宜，最多 5 层；
 3. 尽量覆盖上面列出的全部名词，但节点名称必须原样取自该列表，一个字都不要改：禁止新增、翻译、缩写或补充任何未列出的概念；需要上位层级时，从列表里挑一个最能概括的当根；总节点不超过 28 个；
 4. 同一层内概念的抽象粒度要一致，同级之间不要重叠或包含；
@@ -3598,7 +3620,11 @@ function applySavedState(saved) {
         acc += delta
         setGraph(g => ({ ...g, text: acc, received: acc.length }))
       }, llmConfig)
-      const parsed = parseGraphPayload(acc, termIndex)
+      const rawParsed = parseGraphPayload(acc, termIndex)
+      // 模型偶尔会漏掉当前范围主题，兜底补成根，别让「在 X 里生成」的图里没有 X
+      const parsed = scopeTerm && terms.includes(scopeTerm)
+        ? ensureScopeRoot(rawParsed, scopeTerm)
+        : rawParsed
       if (parsed) {
         const entry = {
           tree: parsed.tree, floaters: parsed.floaters, relations: parsed.relations,
